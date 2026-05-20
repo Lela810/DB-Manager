@@ -1,0 +1,38 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    container_name: dbmanager-web
+    depends_on:
+      - api
+    ports:
+      - "8000:80"
+    restart: unless-stopped
+    networks:
+      - dbmanager-net
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: dbmanager-api
+    environment:
+      PORT: 4000
+      DB_MANAGER_HOST_IP: ${DB_MANAGER_HOST_IP:-127.0.0.1}
+    ports:
+      - "4000:4000"
+    volumes:
+      - api-data:/app/apps/api/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+    networks:
+      - dbmanager-net
+
+networks:
+  dbmanager-net:
+    name: dbmanager-net
+    driver: bridge
+
+volumes:
+  api-data:

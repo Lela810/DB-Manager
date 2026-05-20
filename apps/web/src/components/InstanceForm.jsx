@@ -1,0 +1,156 @@
+import { useEffect, useState } from "react";
+import DbTypeIcon from "./DbTypeIcon";
+
+const DB_TYPES = [
+  { value: "mariadb", label: "MariaDB" },
+  { value: "postgres", label: "PostgreSQL" },
+  { value: "mongodb", label: "MongoDB" },
+];
+
+function TypePicker({ value, onChange }) {
+  return (
+    <div className="type-picker">
+      {DB_TYPES.map((opt) => (
+        <button
+          key={opt.value}
+          type="button"
+          className={`type-picker-btn${value === opt.value ? " active" : ""}`}
+          onClick={() => onChange(opt.value)}
+        >
+          <DbTypeIcon type={opt.value} size={22} />
+          <span>{opt.label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const emptyState = {
+  name: "",
+  type: "mariadb",
+  hostPort: "3306",
+  user: "",
+  password: "",
+  database: "",
+  collection: "",
+  mongoUri: "",
+  dockerManaged: true,
+};
+
+function portByType(type) {
+  if (type === "postgres") return "5432";
+  if (type === "mongodb") return "27017";
+  return "3306";
+}
+
+export default function InstanceForm({ selected, onSave, onCancel, busy = false }) {
+  const [form, setForm] = useState(emptyState);
+
+  useEffect(() => {
+    if (!selected) {
+      setForm(emptyState);
+      return;
+    }
+
+    setForm({
+      ...emptyState,
+      ...selected,
+      password: "",
+      collection: "",
+      mongoUri: "",
+    });
+  }, [selected]);
+
+  function updateField(key, value) {
+    setForm((prev) => ({ ...prev, [key]: value }));
+  }
+
+  function handleTypeChange(nextType) {
+    setForm((prev) => ({
+      ...prev,
+      type: nextType,
+      hostPort: portByType(nextType),
+    }));
+  }
+
+  function submit(event) {
+    event.preventDefault();
+    if (busy) return;
+    const payload = {
+      ...form,
+      dockerManaged: true,
+      database: form.type === "mongodb" ? (form.database || "demoapp") : form.database,
+    };
+    onSave(payload);
+  }
+
+  const isMongo = form.type === "mongodb";
+
+  return (
+    <form className="panel form" onSubmit={submit}>
+      <h2>{selected ? "Edit Instance" : "New Instance"}</h2>
+
+      <label>
+        Name
+        <input value={form.name} onChange={(e) => updateField("name", e.target.value)} required />
+      </label>
+
+      <label>
+        Type
+      </label>
+      <TypePicker value={form.type} onChange={handleTypeChange} />
+
+      <p>
+        A Docker container is always created automatically for every instance.
+        First-time image pulls can take a bit longer.
+      </p>
+
+      <label>
+        External Host Port
+        <input value={form.hostPort} onChange={(e) => updateField("hostPort", e.target.value)} required disabled={busy} />
+      </label>
+
+      <label>
+        User
+        <input value={form.user} onChange={(e) => updateField("user", e.target.value)} disabled={busy} />
+      </label>
+
+      <label>
+        Password
+        <input type="password" value={form.password} onChange={(e) => updateField("password", e.target.value)} disabled={busy} />
+      </label>
+
+      {isMongo ? (
+        <label>
+          Collection
+          <input value={form.collection} onChange={(e) => updateField("collection", e.target.value)} required disabled={busy} />
+        </label>
+      ) : (
+        <label>
+          Database
+          <input value={form.database} onChange={(e) => updateField("database", e.target.value)} required disabled={busy} />
+        </label>
+      )}
+
+      {selected && isMongo && (
+        <label>
+          Mongo URI (optional)
+          <input
+            placeholder="mongodb://user:pass@host:27017/db"
+            value={form.mongoUri}
+            onChange={(e) => updateField("mongoUri", e.target.value)}
+          />
+        </label>
+      )}
+
+      <div className="form-actions">
+        <button type="submit" className="btn btn-primary" disabled={busy}>
+          {busy ? "Creating..." : "Save"}
+        </button>
+        <button type="button" className="btn" onClick={onCancel} disabled={busy}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}

@@ -2,7 +2,14 @@ import * as mariadb from 'mariadb';
 import pg from 'pg';
 import { MongoClient } from 'mongodb';
 
-export const SUPPORTED_TYPES = ['mariadb', 'postgres', 'mongodb'];
+export const SUPPORTED_TYPES = [
+	'mariadb',
+	'mysql',
+	'postgres',
+	'mongodb',
+	'influxdb',
+	'prometheus',
+];
 
 export function normalizeType(type) {
 	if (!type) {
@@ -25,7 +32,9 @@ export function validateInstancePayload(payload, partial = false) {
 
 	if (!partial || payload.type !== undefined) {
 		if (!SUPPORTED_TYPES.includes(type)) {
-			errors.push('Type must be mariadb, postgres, or mongodb.');
+			errors.push(
+				'Type must be mariadb, mysql, postgres, mongodb, influxdb, or prometheus.',
+			);
 		}
 	}
 
@@ -45,9 +54,18 @@ export function validateInstancePayload(payload, partial = false) {
 			}
 		}
 	} else if (type) {
-		const required = dockerManaged
-			? ['hostPort', 'user', 'database']
-			: ['host', 'port', 'user', 'database'];
+		let required;
+		if (type === 'prometheus') {
+			required = dockerManaged ? ['hostPort'] : ['host', 'port'];
+		} else if (type === 'influxdb') {
+			required = dockerManaged
+				? ['hostPort', 'user', 'database']
+				: ['host', 'port', 'user', 'database'];
+		} else {
+			required = dockerManaged
+				? ['hostPort', 'user', 'database']
+				: ['host', 'port', 'user', 'database'];
+		}
 		for (const field of required) {
 			if ((!partial || payload[field] !== undefined) && !payload[field]) {
 				errors.push(`${field} is required.`);
@@ -93,10 +111,16 @@ export function sqlSafeIdentifier(input, type) {
 	}
 
 	const parts = raw.split('.');
-	if (type === 'mariadb') {
+	if (type === 'mariadb' || type === 'mysql') {
 		return parts.map((part) => `\`${part}\``).join('.');
 	}
 	return parts.map((part) => `\"${part}\"`).join('.');
+}
+
+function buildHttpBaseUrl(instance, defaultPort) {
+	const host = instance.host || 'localhost';
+	const port = Number(instance.port || defaultPort);
+	return `http://${host}:${port}`;
 }
 
 export async function withInstanceConnection(instance, handler) {
@@ -110,6 +134,23 @@ export async function withInstanceConnection(instance, handler) {
 			password: instance.password,
 			database: instance.database,
 			connectTimeout: 4000,
+		});
+		try {
+			return await handler({ type, conn });
+		} finally {
+			await conn.end();
+		}
+	}
+
+	if (type === 'mysql') {
+		const conn = await mariadb.createConnection({
+			host: instance.host,
+			port: Number(instance.port || 3306),
+			user: instance.user,
+			password: instance.password,
+			database: instance.database,
+			connectTimeout: 4000,
+			allowPublicKeyRetrieval: true,
 		});
 		try {
 			return await handler({ type, conn });
@@ -145,6 +186,43 @@ export async function withInstanceConnection(instance, handler) {
 		} finally {
 			await client.close();
 		}
+	}
+
+	if (type === 'influxdb') {
+		const baseUrl = buildHttpBaseUrl(instance, 8086);
+		const token = String(instance.password || '').trim();
+		const headers = token
+			? { Authorization: `Token ${token}` }
+			: {};
+
+		const healthResponse = await fetch(`${baseUrl}/health`, {
+			headers,
+		});
+		if (!healthResponse.ok) {
+			throw new Error('InfluxDB connection failed.');
+		}
+
+		return handler({
+			type,
+			baseUrl,
+			headers,
+			org: String(instance.user || '').trim(),
+			bucket: String(instance.database || '').trim(),
+		});
+	}
+
+	if (type === 'prometheus') {
+		const baseUrl = buildHttpBaseUrl(instance, 9090);
+		const healthResponse = await fetch(`${baseUrl}/-/healthy`);
+		if (!healthResponse.ok) {
+			throw new Error('Prometheus connection failed.');
+		}
+
+		return handler({
+			type,
+			baseUrl,
+			datasource: String(instance.database || 'prometheus').trim(),
+		});
 	}
 
 	throw new Error('Unsupported database type.');

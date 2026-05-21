@@ -12,13 +12,18 @@ import {
 	createManagedDbShellSession,
 	createManagedDbContainer,
 	execManagedDbContainerCommand,
+	getManagedDbConfigOptions,
+	getManagedDbConfigFile,
 	getManagedDbContainerLogs,
 	getManagedDbContainerDetails,
 	inspectManagedDbContainer,
 	readManagedDbShellSessionOutput,
 	removeManagedDbContainer,
+	restartManagedDbContainer,
 	startManagedDbContainer,
 	stopManagedDbContainer,
+	updateManagedDbConfigOptions,
+	updateManagedDbConfigFile,
 	writeManagedDbShellSessionInput,
 } from '../lib/dockerManager.js';
 import { collectInstanceMetrics } from '../lib/metrics.js';
@@ -72,22 +77,29 @@ router.post('/', async (req, res, next) => {
 			return res.status(400).json({ errors });
 		}
 
+		const type = String(payload.type).toLowerCase().trim();
+		const generatedSecret =
+			type === 'mariadb' || type === 'mysql' || type === 'influxdb'
+				? createRootPassword()
+				: '';
+		const effectivePassword =
+			type === 'influxdb'
+				? payload.password || generatedSecret
+				: payload.password || '';
+
 		const instance = {
 			id: uuidv4(),
 			name: String(payload.name).trim(),
-			type: String(payload.type).toLowerCase().trim(),
+			type,
 			host: payload.host || '',
 			port: payload.port || '',
 			user: payload.user || '',
-			password: payload.password || '',
+			password: effectivePassword,
 			database: payload.database || '',
 			mongoUri: payload.mongoUri || '',
 			dockerManaged: true,
 			hostPort: payload.hostPort || '',
-			rootPassword:
-				String(payload.type).toLowerCase().trim() === 'mariadb'
-					? createRootPassword()
-					: '',
+			rootPassword: generatedSecret,
 			docker: null,
 			createdAt: new Date().toISOString(),
 			updatedAt: new Date().toISOString(),
@@ -142,6 +154,11 @@ router.put('/:id', async (req, res, next) => {
 					: (payload.password ?? existing.password),
 			updatedAt: new Date().toISOString(),
 		};
+
+		if (updated.type === 'influxdb' && !updated.password) {
+			updated.password = updated.rootPassword || createRootPassword();
+			updated.rootPassword = updated.rootPassword || updated.password;
+		}
 
 		const nextSettings = {
 			type: updated.type,
@@ -464,6 +481,120 @@ router.get('/:id/logs', async (req, res, next) => {
 		const tail = Math.min(Math.max(Number(req.query.tail || 300), 50), 2000);
 		const logs = await getManagedDbContainerLogs(instance.docker, { tail });
 		res.json({ logs, tail });
+	} catch (error) {
+		next(error);
+	}
+});
+
+router.get('/:id/config-file', async (req, res, next) => {
+	try {
+		const { instances, index } = await findInstanceById(req.params.id);
+		if (index === -1) {
+			return res.status(404).json({ error: 'Instance not found.' });
+		}
+
+		const instance = instances[index];
+		if (!instance?.dockerManaged || !instance?.docker?.containerId) {
+			return res
+				.status(400)
+				.json({ error: 'Instance is not a managed container.' });
+		}
+
+		const result = await getManagedDbConfigFile(instance);
+		res.json(result);
+	} catch (error) {
+		next(error);
+	}
+});
+
+router.get('/:id/config-options', async (req, res, next) => {
+	try {
+		const { instances, index } = await findInstanceById(req.params.id);
+		if (index === -1) {
+			return res.status(404).json({ error: 'Instance not found.' });
+		}
+
+		const instance = instances[index];
+		if (!instance?.dockerManaged || !instance?.docker?.containerId) {
+			return res
+				.status(400)
+				.json({ error: 'Instance is not a managed container.' });
+		}
+
+		const result = await getManagedDbConfigOptions(instance);
+		res.json(result);
+	} catch (error) {
+		next(error);
+	}
+});
+
+router.put('/:id/config-file', async (req, res, next) => {
+	try {
+		const { instances, index } = await findInstanceById(req.params.id);
+		if (index === -1) {
+			return res.status(404).json({ error: 'Instance not found.' });
+		}
+
+		const instance = instances[index];
+		if (!instance?.dockerManaged || !instance?.docker?.containerId) {
+			return res
+				.status(400)
+				.json({ error: 'Instance is not a managed container.' });
+		}
+
+		const content = String(req.body?.content ?? '');
+		if (!content.trim()) {
+			return res.status(400).json({ error: 'Config content is required.' });
+		}
+
+		const result = await updateManagedDbConfigFile(instance, content);
+		const shouldRestart = req.body?.restart !== false;
+		if (shouldRestart) {
+			instance.docker = await restartManagedDbContainer(instance.docker);
+			instance.updatedAt = new Date().toISOString();
+			await saveInstances(instances);
+		}
+
+		res.json({
+			...result,
+			restarted: shouldRestart,
+		});
+	} catch (error) {
+		next(error);
+	}
+});
+
+router.put('/:id/config-options', async (req, res, next) => {
+	try {
+		const { instances, index } = await findInstanceById(req.params.id);
+		if (index === -1) {
+			return res.status(404).json({ error: 'Instance not found.' });
+		}
+
+		const instance = instances[index];
+		if (!instance?.dockerManaged || !instance?.docker?.containerId) {
+			return res
+				.status(400)
+				.json({ error: 'Instance is not a managed container.' });
+		}
+
+		const values = req.body?.values;
+		if (!values || typeof values !== 'object' || Array.isArray(values)) {
+			return res.status(400).json({ error: 'values object is required.' });
+		}
+
+		const result = await updateManagedDbConfigOptions(instance, values);
+		const shouldRestart = req.body?.restart !== false;
+		if (shouldRestart) {
+			instance.docker = await restartManagedDbContainer(instance.docker);
+			instance.updatedAt = new Date().toISOString();
+			await saveInstances(instances);
+		}
+
+		res.json({
+			...result,
+			restarted: shouldRestart,
+		});
 	} catch (error) {
 		next(error);
 	}

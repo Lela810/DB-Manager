@@ -70,6 +70,34 @@ async function createTable(instance, { database, name }) {
 	return { ok: true, name };
 }
 
+async function dropDatabase(instance, name) {
+	await withInstanceConnection(instance, async ({ client }) => {
+		if (String(name) === String(instance.database)) {
+			throw new Error(
+				'Cannot delete the configured connection database while connected to it.',
+			);
+		}
+		await client.query(
+			`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
+			[name],
+		);
+		await client.query(`DROP DATABASE IF EXISTS ${sqlQuote(name, 'postgres')}`);
+	});
+	return { ok: true, name };
+}
+
+async function dropEntity(instance, { database, name }) {
+	await withInstanceConnection(instance, async ({ client }) => {
+		if (database && database !== instance.database) {
+			throw new Error(
+				'For PostgreSQL, access is limited to the configured database.',
+			);
+		}
+		await client.query(`DROP TABLE IF EXISTS ${sqlQuote(name, 'postgres')}`);
+	});
+	return { ok: true, name };
+}
+
 async function listUsers(instance) {
 	return withInstanceConnection(instance, async ({ client }) => {
 		const rows = await client.query(
@@ -140,6 +168,8 @@ export default {
 	runQuery,
 	createDatabase,
 	createTable,
+	dropDatabase,
+	dropEntity,
 	listUsers,
 	createUser,
 	updateUser,

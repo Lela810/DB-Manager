@@ -91,6 +91,26 @@ async function createTable(instance, { database, name }) {
 	return { ok: true, name };
 }
 
+async function dropDatabase(instance, name) {
+	await withMariaDbRoot(instance, async (conn) => {
+		await conn.query(`DROP DATABASE IF EXISTS ${sqlQuote(name, 'mariadb')}`);
+	});
+	return { ok: true, name };
+}
+
+async function dropEntity(instance, { database, name }) {
+	await withInstanceConnection(instance, async ({ conn }) => {
+		const dbName = database || instance.database;
+		if (!dbName) {
+			throw new Error('Database name is required.');
+		}
+		await conn.query(
+			`DROP TABLE IF EXISTS ${sqlQuote(dbName, 'mariadb')}.${sqlQuote(name, 'mariadb')}`,
+		);
+	});
+	return { ok: true, name };
+}
+
 async function listUsers(instance) {
 	return withMariaDbRoot(instance, async (conn) => {
 		const rows = await conn.query(
@@ -186,6 +206,8 @@ export default {
 	runQuery,
 	createDatabase,
 	createTable,
+	dropDatabase,
+	dropEntity,
 	listUsers,
 	createUser,
 	updateUser,

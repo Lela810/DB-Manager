@@ -103,6 +103,28 @@ router.post('/:id/databases', async (req, res, next) => {
 	}
 });
 
+router.delete('/:id/databases/:name', async (req, res, next) => {
+	try {
+		const instance = await loadInstance(req.params.id);
+		const name = String(req.params.name || '').trim();
+		if (!name) {
+			return res.status(400).json({ error: 'Database name is required.' });
+		}
+
+		const dbType = getDbTypeModule(instance);
+		if (typeof dbType.dropDatabase !== 'function') {
+			return res
+				.status(400)
+				.json({ error: 'Database deletion is not supported for this type.' });
+		}
+
+		const result = await dbType.dropDatabase(instance, name);
+		res.json(result || { ok: true, name });
+	} catch (error) {
+		next(error);
+	}
+});
+
 router.post('/:id/tables', async (req, res, next) => {
 	try {
 		const instance = await loadInstance(req.params.id);
@@ -117,6 +139,29 @@ router.post('/:id/tables', async (req, res, next) => {
 		const result = await dbType.createTable(instance, { database, name });
 
 		res.status(201).json(result);
+	} catch (error) {
+		next(error);
+	}
+});
+
+router.delete('/:id/entities/:name', async (req, res, next) => {
+	try {
+		const instance = await loadInstance(req.params.id);
+		const database = String(req.query.database || '').trim();
+		const name = String(req.params.name || '').trim();
+		if (!name) {
+			return res.status(400).json({ error: 'Entity name is required.' });
+		}
+
+		const dbType = getDbTypeModule(instance);
+		if (typeof dbType.dropEntity !== 'function') {
+			return res
+				.status(400)
+				.json({ error: 'Entity deletion is not supported for this type.' });
+		}
+
+		const result = await dbType.dropEntity(instance, { database, name });
+		res.json(result || { ok: true, name });
 	} catch (error) {
 		next(error);
 	}

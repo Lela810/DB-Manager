@@ -3,8 +3,11 @@ import DbTypeIcon from "./DbTypeIcon";
 
 const DB_TYPES = [
   { value: "mariadb", label: "MariaDB" },
+  { value: "mysql", label: "MySQL" },
   { value: "postgres", label: "PostgreSQL" },
   { value: "mongodb", label: "MongoDB" },
+  { value: "influxdb", label: "InfluxDB" },
+  { value: "prometheus", label: "Prometheus" },
 ];
 
 function TypePicker({ value, onChange }) {
@@ -38,8 +41,11 @@ const emptyState = {
 };
 
 function portByType(type) {
+  if (type === "mysql") return "3306";
   if (type === "postgres") return "5432";
   if (type === "mongodb") return "27017";
+  if (type === "influxdb") return "8086";
+  if (type === "prometheus") return "9090";
   return "3306";
 }
 
@@ -70,6 +76,10 @@ export default function InstanceForm({ selected, onSave, onCancel, busy = false 
       ...prev,
       type: nextType,
       hostPort: portByType(nextType),
+      database:
+        nextType === "prometheus"
+          ? (prev.database || "prometheus")
+          : prev.database,
     }));
   }
 
@@ -79,7 +89,12 @@ export default function InstanceForm({ selected, onSave, onCancel, busy = false 
     const payload = {
       ...form,
       dockerManaged: true,
-      database: form.type === "mongodb" ? (form.database || "demoapp") : form.database,
+      database:
+        form.type === "mongodb"
+          ? (form.database || "demoapp")
+          : form.type === "prometheus"
+            ? (form.database || "prometheus")
+            : form.database,
     };
     onSave(payload);
   }

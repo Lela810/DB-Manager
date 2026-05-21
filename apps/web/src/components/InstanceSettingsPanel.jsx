@@ -1,3 +1,63 @@
+// --- Config value parsing helpers (mirrored from backend) ---
+function parseIniValueByKey(content, key) {
+  const regex = new RegExp(
+    `^\\s*${key.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&")}\\s*=\\s*(.+?)\\s*$`,
+    "gm"
+  );
+  let last = "";
+  for (const match of String(content || "").matchAll(regex)) {
+    last = String(match[1]).split("#")[0].trim();
+  }
+  return last;
+}
+function parsePostgresValueByKey(content, key) {
+  const regex = new RegExp(
+    `^\\s*${key.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&")}\\s*=\\s*(.+?)\\s*$`,
+    "gm"
+  );
+  let last = "";
+  for (const match of String(content || "").matchAll(regex)) {
+    last = String(match[1]).split("#")[0].replace(/^'(.*)'$/, "$1").trim();
+  }
+  return last;
+}
+function parseYamlScalarByPath(content, path) {
+  const pathParts = String(path || "").split(".").filter(Boolean);
+  if (!pathParts.length) return "";
+  const lines = String(content || "").split("\n");
+  const stack = [];
+  let value = "";
+  for (const line of lines) {
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    const match = line.match(/^(\s*)([A-Za-z0-9_.-]+)\s*:\s*(.*)$/);
+    if (!match) continue;
+    const indent = match[1].length;
+    const level = Math.floor(indent / 2);
+    const key = match[2];
+    const scalar = match[3].split("#")[0].trim();
+    stack.length = level;
+    stack[level] = key;
+    const candidatePath = stack.slice(0, level + 1).join(".");
+    if (candidatePath === path && scalar) {
+      value = scalar.replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1");
+    }
+  }
+  return value;
+}
+function getConfigSyntax(type) {
+  if (type === "mariadb" || type === "mysql") return "ini";
+  if (type === "postgres") return "postgres";
+  if (["mongodb", "influxdb", "prometheus"].includes(type)) return "yaml";
+  return "ini";
+}
+function getCurrentConfigValue(type, configText, key) {
+  const syntax = getConfigSyntax(type);
+  if (!configText || !key) return "";
+  if (syntax === "ini") return parseIniValueByKey(configText, key);
+  if (syntax === "postgres") return parsePostgresValueByKey(configText, key);
+  if (syntax === "yaml") return parseYamlScalarByPath(configText, key);
+  return "";
+}
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import DbTypeIcon from "./DbTypeIcon";
@@ -5,8 +65,11 @@ import DbTypeIcon from "./DbTypeIcon";
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 function portsByType(type) {
+  if (type === "mysql") return { internal: "3306", external: "3306" };
   if (type === "postgres") return { internal: "5432", external: "5432" };
   if (type === "mongodb") return { internal: "27017", external: "27017" };
+  if (type === "influxdb") return { internal: "8086", external: "8086" };
+  if (type === "prometheus") return { internal: "9090", external: "9090" };
   return { internal: "3306", external: "3306" };
 }
 
@@ -32,12 +95,17 @@ function buildConnString(instance, hostIp) {
   if (instance.type === "postgres") return `postgresql://${user}:${pwd}@${host}:${port}/${db}`;
   if (instance.type === "mongodb")
     return `mongodb://${user}:${pwd}@${host}:${port}/${db || "admin"}?authSource=admin`;
+  if (instance.type === "influxdb") return `http://${host}:${port}`;
+  if (instance.type === "prometheus") return `http://${host}:${port}`;
   return `mysql://${user}:${pwd}@${host}:${port}/${db}`;
 }
 
 function typeLabel(type) {
+  if (type === "mysql") return "MySQL";
   if (type === "postgres") return "PostgreSQL";
   if (type === "mongodb") return "MongoDB";
+  if (type === "influxdb") return "InfluxDB";
+  if (type === "prometheus") return "Prometheus";
   return "MariaDB";
 }
 
@@ -49,11 +117,17 @@ function buildConnDetails(instance, hostIp) {
   const user = instance.user || "";
   const pwd = instance.hasPassword ? "<configured>" : "";
   const typeName =
-    instance.type === "postgres"
-      ? "PostgreSQL"
-      : instance.type === "mongodb"
-        ? "MongoDB"
-        : "MariaDB";
+    instance.type === "mysql"
+      ? "MySQL"
+      : instance.type === "postgres"
+        ? "PostgreSQL"
+        : instance.type === "mongodb"
+          ? "MongoDB"
+          : instance.type === "influxdb"
+            ? "InfluxDB"
+            : instance.type === "prometheus"
+              ? "Prometheus"
+              : "MariaDB";
   return [
     `Name: ${instance.name || ""}`,
     `Type: ${typeName}`,
@@ -87,31 +161,312 @@ function formatBytes(value) {
 }
 
 function objectCountLabel(type) {
-  return type === "mongodb" ? "Collections" : "Tables";
+  if (type === "mongodb") return "Collections";
+  if (type === "prometheus") return "Metrics";
+  if (type === "influxdb") return "Series";
+  return "Tables";
 }
 
 function entryCountLabel(type) {
-  return type === "mongodb" ? "Documents" : "Entries";
+  if (type === "mongodb") return "Documents";
+  if (type === "prometheus") return "Samples";
+  if (type === "influxdb") return "Points";
+  return "Entries";
 }
 
 function shellClientLabel(type) {
+  if (type === "mysql") return "mysql";
   if (type === "postgres") return "psql";
   if (type === "mongodb") return "mongosh";
+  if (type === "influxdb") return "sh";
+  if (type === "prometheus") return "sh";
   return "mariadb";
 }
 
 function shellTabLabel(type) {
+  if (type === "mysql") return "MySQL CLI";
   if (type === "postgres") return "PostgreSQL CLI";
   if (type === "mongodb") return "MongoDB CLI";
+  if (type === "influxdb") return "InfluxDB Shell";
+  if (type === "prometheus") return "Prometheus Shell";
   return "MariaDB CLI";
 }
 
+function normalizeDisplayText(value) {
+  let text = String(value || "");
+  text = text
+    .replace(/â€”/g, "-")
+    .replace(/â€“/g, "-")
+    .replace(/â€¦/g, "...")
+    .replace(/â€˜|â€™/g, "'")
+    .replace(/â€œ|â€�/g, '"')
+    .replace(/Â /g, " ")
+    .replace(/Â/g, "")
+    .replace(/�/g, "");
+  return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+}
+
 function cleanShellOutput(output) {
-  return String(output || "")
+  return normalizeDisplayText(String(output || "")
     .replace(/\u001B\[[0-?]*[ -\/]*[@-~]/g, "")
     .replace(/\u001B\][^\u0007]*(?:\u0007|\u001B\\)/g, "")
     .replace(/\u001B[()#;?]*[0-9A-Za-z]/g, "")
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ""));
+}
+
+function pushRecommendation(list, severity, title, detail, category = "recommendation", configPatch = null) {
+  list.push({ severity, title, detail, category, configPatch });
+}
+
+function buildOptimizationRecommendations(instance, instanceMetrics, containerMetrics) {
+  const type = String(instance?.type || "").toLowerCase();
+  const recommendations = [];
+
+  const cpu = Number(containerMetrics?.cpu ?? 0);
+  const memoryPercent = Number(containerMetrics?.memoryPercent ?? 0);
+  const activeConnections = Number(instanceMetrics?.activeConnections ?? 0);
+  const tableOrObjectCount = Number(instanceMetrics?.tableCount ?? instanceMetrics?.objectCount ?? 0);
+  const entryCount = Number(instanceMetrics?.entryCount ?? 0);
+  const storageBytes = Number(instanceMetrics?.storageUsageBytes ?? 0);
+
+  // Issues (red): severity high, category 'issue'
+  if (cpu >= 85) {
+    pushRecommendation(
+      recommendations,
+      "high",
+      "High CPU pressure",
+      "CPU is consistently high. Review expensive queries and add missing indexes before increasing container CPU limits.",
+      "issue"
+    );
+  } else if (cpu >= 65) {
+    pushRecommendation(
+      recommendations,
+      "medium",
+      "Moderate CPU usage",
+      "CPU is elevated. Track top slow queries and verify index coverage on frequently filtered columns.",
+      "recommendation"
+    );
+  }
+
+  if (memoryPercent >= 85) {
+    pushRecommendation(
+      recommendations,
+      "high",
+      "Memory close to limit",
+      "Memory usage is near limit. Lower per-connection memory settings or increase container memory to avoid OOM restarts.",
+      "issue"
+    );
+  } else if (memoryPercent >= 70) {
+    pushRecommendation(
+      recommendations,
+      "medium",
+      "Memory trending high",
+      "Memory usage is elevated. Tune cache/buffer sizes and monitor growth under peak load.",
+      "recommendation"
+    );
+  }
+
+  if (type === "mariadb" || type === "mysql") {
+    if (activeConnections >= 120) {
+      pushRecommendation(
+        recommendations,
+        "high",
+        "Connection concurrency is high",
+        "Consider connection pooling and review max_connections to match workload without over-allocating memory.",
+        "issue",
+        { key: "max_connections", value: Math.max(151, activeConnections + 20), type: "number" }
+      );
+    }
+    if (storageBytes > 2 * 1024 * 1024 * 1024) {
+      pushRecommendation(
+        recommendations,
+        "medium",
+        "Dataset is growing",
+        "Tune innodb_buffer_pool_size to hold hot data in memory and reduce disk-bound reads.",
+        "recommendation",
+        { key: "innodb_buffer_pool_size", value: "512M", type: "string" }
+      );
+    }
+    if (tableOrObjectCount >= 120 || entryCount >= 200000) {
+      pushRecommendation(
+        recommendations,
+        "medium",
+        "Schema/query optimization opportunity",
+        "Review index selectivity on large tables and archive cold rows to keep working sets small.",
+        "recommendation"
+      );
+    }
+    // Best practice: enable slow query log
+    pushRecommendation(
+      recommendations,
+      "low",
+      "Enable slow query log",
+      "It is recommended to enable the slow query log to help identify performance issues.",
+      "best-practice",
+      { key: "slow_query_log", value: true, type: "boolean" }
+    );
+    // Best practice: set long_query_time
+    pushRecommendation(
+      recommendations,
+      "low",
+      "Set long_query_time to 2s",
+      "Setting long_query_time to 2 seconds helps catch slow queries for review.",
+      "best-practice",
+      { key: "long_query_time", value: 2, type: "number" }
+    );
+  }
+
+  if (type === "postgres") {
+    if (activeConnections >= 100) {
+      pushRecommendation(
+        recommendations,
+        "high",
+        "High PostgreSQL connection count",
+        "Use a pooler (for example pgbouncer) and keep active backend sessions lower for better throughput.",
+        "issue",
+        { key: "max_connections", value: Math.max(100, activeConnections + 10), type: "number" }
+      );
+    }
+    if (entryCount >= 200000 || storageBytes > 2 * 1024 * 1024 * 1024) {
+      pushRecommendation(
+        recommendations,
+        "medium",
+        "Vacuum and bloat control",
+        "Verify autovacuum effectiveness and adjust maintenance_work_mem/work_mem for heavy write workloads.",
+        "recommendation",
+        { key: "maintenance_work_mem", value: "256MB", type: "string" }
+      );
+    }
+    if (tableOrObjectCount >= 150) {
+      pushRecommendation(
+        recommendations,
+        "low",
+        "Large schema footprint",
+        "Consider partitioning and targeted indexing for high-write or very large tables.",
+        "recommendation"
+      );
+    }
+    // Best practice: set log_min_duration_statement
+    pushRecommendation(
+      recommendations,
+      "low",
+      "Set log_min_duration_statement to 1000ms",
+      "Setting log_min_duration_statement to 1000ms helps catch slow queries for review.",
+      "best-practice",
+      { key: "log_min_duration_statement", value: 1000, type: "number" }
+    );
+  }
+
+  if (type === "mongodb") {
+    if (activeConnections >= 200) {
+      pushRecommendation(
+        recommendations,
+        "high",
+        "High MongoDB connection usage",
+        "Tune client connection pools and verify server limits to avoid connection churn.",
+        "issue"
+      );
+    }
+    if (tableOrObjectCount >= 120) {
+      pushRecommendation(
+        recommendations,
+        "medium",
+        "Many collections detected",
+        "Audit indexes per collection and remove unused indexes to reduce write amplification.",
+        "recommendation"
+      );
+    }
+    if (storageBytes > 2 * 1024 * 1024 * 1024) {
+      pushRecommendation(
+        recommendations,
+        "low",
+        "Storage optimization",
+        "Consider TTL policies for transient data and keep working set aligned with WiredTiger cache.",
+        "recommendation"
+      );
+    }
+    // Best practice: set WiredTiger cache size
+    pushRecommendation(
+      recommendations,
+      "low",
+      "Set WiredTiger cache size to 1GB",
+      "Setting WiredTiger cache size to 1GB is a good starting point for most workloads.",
+      "best-practice",
+      { key: "storage.wiredTiger.engineConfig.cacheSizeGB", value: 1, type: "number" }
+    );
+  }
+
+  if (type === "influxdb") {
+    if (entryCount >= 500000) {
+      pushRecommendation(
+        recommendations,
+        "high",
+        "Series cardinality is high",
+        "Reduce high-cardinality tags, bucket retention, and downsample older data with tasks.",
+        "issue"
+      );
+    }
+    if (storageBytes > 2 * 1024 * 1024 * 1024) {
+      pushRecommendation(
+        recommendations,
+        "medium",
+        "InfluxDB storage growth",
+        "Set tighter retention policies and continuous downsampling to control disk growth.",
+        "recommendation"
+      );
+    }
+    // Best practice: set log level to info
+    pushRecommendation(
+      recommendations,
+      "low",
+      "Set log level to 'info'",
+      "Setting log level to 'info' is recommended for production environments.",
+      "best-practice",
+      { key: "log-level", value: "info", type: "string" }
+    );
+  }
+
+  if (type === "prometheus") {
+    if (tableOrObjectCount >= 2000) {
+      pushRecommendation(
+        recommendations,
+        "high",
+        "Large metric namespace",
+        "Use relabeling and drop noisy labels/metrics to keep cardinality and query latency manageable.",
+        "issue"
+      );
+    }
+    if (activeConnections >= 200) {
+      pushRecommendation(
+        recommendations,
+        "medium",
+        "Many active scrape targets",
+        "Tune scrape_interval and scrape_timeout for heavy target sets and shard when needed.",
+        "recommendation"
+      );
+    }
+    // Best practice: set scrape_interval to 15s
+    pushRecommendation(
+      recommendations,
+      "low",
+      "Set scrape_interval to 15s",
+      "Setting scrape_interval to 15s is a good default for most Prometheus setups.",
+      "best-practice",
+      { key: "global.scrape_interval", value: "15s", type: "string" }
+    );
+  }
+
+  if (!recommendations.length && instance) {
+    pushRecommendation(
+      recommendations,
+      "low",
+      "Configuration looks healthy",
+      `No urgent issues detected for ${typeLabel(type)}. Keep monitoring CPU, memory, connection count, and storage growth.`,
+      "best-practice"
+    );
+  }
+
+  return recommendations;
 }
 
 async function copyText(text) {
@@ -146,7 +501,7 @@ function Sparkline({ data, color = "var(--accent)", height = 44 }) {
   if (!data || data.length < 2) {
     return (
       <div style={{ height, display: "flex", alignItems: "center" }}>
-        <span style={{ color: "var(--muted)", fontSize: "0.75rem" }}>Collecting data…</span>
+        <span style={{ color: "var(--muted)", fontSize: "0.75rem" }}>Collecting data...</span>
       </div>
     );
   }
@@ -206,6 +561,8 @@ export default function InstanceSettingsPanel({
   database = "",
   instanceMetrics,
   onDelete,
+  onDeleteDatabase,
+  databaseInfo,
 }) {
   const [form, setForm] = useState(null);
   const [containerDetails, setContainerDetails] = useState(null);
@@ -237,6 +594,12 @@ export default function InstanceSettingsPanel({
   const [logsText, setLogsText] = useState("");
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsError, setLogsError] = useState("");
+  const [configPath, setConfigPath] = useState("");
+  const [configText, setConfigText] = useState("");
+  const [configLoading, setConfigLoading] = useState(false);
+  const [configSaving, setConfigSaving] = useState(false);
+  const [configError, setConfigError] = useState("");
+  const [configInfo, setConfigInfo] = useState("");
   const [runtimeHostIp, setRuntimeHostIp] = useState("");
   const shellCursorRef = useRef(0);
   const shellSessionIdRef = useRef("");
@@ -260,6 +623,11 @@ export default function InstanceSettingsPanel({
       memoryPercent: r.memoryPercent ?? 0,
     };
   }, [containerDetails]);
+
+  const optimizationRecommendations = useMemo(
+    () => buildOptimizationRecommendations(instance, instanceMetrics, containerMetrics),
+    [instance, instanceMetrics, containerMetrics],
+  );
 
   // Restore persisted tab when switching instances
   useEffect(() => {
@@ -409,6 +777,36 @@ export default function InstanceSettingsPanel({
   }, [activeTab, instance?.id, canManageAccess]);
 
   useEffect(() => {
+    if (activeTab !== "settings" || !instance?.id || !canManageAccess) return;
+    let cancelled = false;
+
+    async function loadConfigFile() {
+      setConfigLoading(true);
+      setConfigError("");
+      setConfigInfo("");
+      try {
+        const out = await api.getInstanceConfigFile(instance.id);
+        if (cancelled) return;
+        setConfigPath(String(out?.path || ""));
+        setConfigText(normalizeDisplayText(String(out?.content || "")));
+      } catch (error) {
+        if (!cancelled) {
+          setConfigError(error.message || "Failed to load config file.");
+        }
+      } finally {
+        if (!cancelled) {
+          setConfigLoading(false);
+        }
+      }
+    }
+
+    loadConfigFile();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, instance?.id, canManageAccess]);
+
+  useEffect(() => {
     if (!logsOutputRef.current) return;
     logsOutputRef.current.scrollTop = logsOutputRef.current.scrollHeight;
   }, [logsText]);
@@ -443,6 +841,25 @@ export default function InstanceSettingsPanel({
       mongoUri: form.mongoUri,
     };
     onSave(form.id, payload);
+  }
+
+  async function saveConfigFile() {
+    if (!instance?.id) return;
+    setConfigSaving(true);
+    setConfigError("");
+    setConfigInfo("");
+    try {
+      const out = await api.updateInstanceConfigFile(instance.id, configText, true);
+      setConfigInfo(
+        out?.restarted
+          ? "Config saved. Container restarted to apply changes."
+          : "Config saved.",
+      );
+    } catch (error) {
+      setConfigError(error.message || "Failed to save config file.");
+    } finally {
+      setConfigSaving(false);
+    }
   }
 
   async function handleCopyConnection() {
@@ -641,10 +1058,10 @@ export default function InstanceSettingsPanel({
   function userCapabilities(user) {
     if (user.roles && user.roles.length) {
       const names = user.roles.map((r) => (typeof r === "string" ? r : r.role || r.db || "?"));
-      return names.slice(0, 3).join(", ") + (names.length > 3 ? "…" : "");
+      return names.slice(0, 3).join(", ") + (names.length > 3 ? "..." : "");
     }
     if (user.privileges && user.privileges.length) {
-      return user.privileges.slice(0, 3).join(", ") + (user.privileges.length > 3 ? "…" : "");
+      return user.privileges.slice(0, 3).join(", ") + (user.privileges.length > 3 ? "..." : "");
     }
     if (user.isSuperuser) return "superuser";
     return "login";
@@ -694,6 +1111,7 @@ export default function InstanceSettingsPanel({
   const host = getConnectionHost(instance, runtimeHostIp);
   const port = String(instance?.hostPort || instance?.port || "");
   const typeName = typeLabel(instance?.type);
+  const objectLabel = instance?.type === "mongodb" ? "Collections" : "Tables";
 
   return (
     <section className="panel settings-panel">
@@ -786,23 +1204,56 @@ export default function InstanceSettingsPanel({
       {/* ── Settings ── */}
       {!isDatabaseView && activeTab === "settings" && (
         <div className="tab-content">
-          <p className="warn-box">Changes to user, password, or host port will restart the container.</p>
-          <form onSubmit={handleSave} className="settings-form">
-            <label>Name<input value={form?.name || ""} onChange={(e) => updateField("name", e.target.value)} required /></label>
-            <label>
-              Type
-              <input value={typeLabel(form?.type)} disabled readOnly />
-            </label>
-            <label>External Host Port<input value={form?.hostPort || ""} onChange={(e) => updateField("hostPort", e.target.value)} /></label>
-            <label>User<input value={form?.user || ""} onChange={(e) => updateField("user", e.target.value)} /></label>
-            <label>Password (leave empty to keep current)<input type="password" value={form?.password || ""} onChange={(e) => updateField("password", e.target.value)} /></label>
-            {form?.type === "mongodb" && (
-              <label>Mongo URI (optional)<input value={form?.mongoUri || ""} onChange={(e) => updateField("mongoUri", e.target.value)} /></label>
-            )}
-            <div className="form-actions">
-              <button type="submit" className="btn btn-primary" disabled={busy}>Save Settings</button>
-            </div>
-          </form>
+          <div className="section-heading">
+            <h3>Container Config File</h3>
+            <button
+              type="button"
+              className="btn tiny"
+              onClick={async () => {
+                if (!instance?.id) return;
+                setConfigLoading(true);
+                setConfigError("");
+                setConfigInfo("");
+                try {
+                  const out = await api.getInstanceConfigFile(instance.id);
+                  setConfigPath(String(out?.path || ""));
+                  setConfigText(normalizeDisplayText(String(out?.content || "")));
+                } catch (error) {
+                  setConfigError(error.message || "Failed to load config file.");
+                } finally {
+                  setConfigLoading(false);
+                }
+              }}
+              disabled={configLoading || configSaving || !canManageAccess}
+            >
+              Reload
+            </button>
+          </div>
+          {configPath ? (
+            <p className="tree-note">Path: <strong>{configPath}</strong></p>
+          ) : null}
+          {configLoading ? <p>Loading config file...</p> : null}
+          {configError ? <p className="tree-note error">{configError}</p> : null}
+          {configInfo ? <p className="tree-note">{configInfo}</p> : null}
+          <label>
+            Config Content
+            <textarea
+              value={configText}
+              onChange={(e) => setConfigText(e.target.value)}
+              rows={18}
+              disabled={configLoading || configSaving || !canManageAccess}
+            />
+          </label>
+          <div className="form-actions">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={saveConfigFile}
+              disabled={configLoading || configSaving || !configText.trim() || !canManageAccess}
+            >
+              {configSaving ? "Saving..." : "Save Config"}
+            </button>
+          </div>
         </div>
       )}
 
@@ -817,7 +1268,8 @@ export default function InstanceSettingsPanel({
                 <input type="password" placeholder="Password" value={newUserPassword} onChange={(e) => setNewUserPassword(e.target.value)} disabled={creatingUser} required />
                 <input type="text" placeholder="Host" value={newUserHost} onChange={(e) => setNewUserHost(e.target.value)} disabled={creatingUser} />
                 <button type="submit" className="btn btn-primary" disabled={creatingUser || !newUserUsername || !newUserPassword}>
-                  {creatingUser ? "Creating…" : "Create User"}
+                  {creatingUser ? "Creating..." : "Create User"}
+                  {creatingUser ? "Creating..." : "Create User"}
                 </button>
               </div>
             </form>
@@ -825,7 +1277,8 @@ export default function InstanceSettingsPanel({
           </div>
           <div className="settings-subsection">
             <h4>Existing Users</h4>
-            {usersLoading && <p>Loading users…</p>}
+            {usersLoading && <p>Loading users...</p>}
+              {usersLoading && <p>Loading users...</p>}
             {!usersLoading && !usersError && users.length === 0 && <p>No users found.</p>}
             {!usersLoading && users.length > 0 && (
               <div className="table-wrap">
@@ -844,7 +1297,8 @@ export default function InstanceSettingsPanel({
                           </td>
                           <td>
                             <button type="button" className="btn tiny" disabled={!userPasswords[key] || savingUserKey === key} onClick={() => updateUserPassword(user)}>
-                              {savingUserKey === key ? "Saving…" : "Update"}
+                              {savingUserKey === key ? "Saving..." : "Update"}
+                              {savingUserKey === key ? "Saving..." : "Update"}
                             </button>
                           </td>
                         </tr>
@@ -888,6 +1342,67 @@ export default function InstanceSettingsPanel({
                 <dt>{entryCountLabel(instance?.type)}</dt><dd>{formatCount(instanceMetrics.entryCount)}</dd>
                 <dt>Storage Usage</dt><dd>{formatBytes(instanceMetrics.storageUsageBytes)}</dd>
               </dl>
+            </div>
+          )}
+          {(containerMetrics || instanceMetrics) && optimizationRecommendations.length > 0 && (
+            <div className="dash-card" style={{ marginTop: "0.75rem" }}>
+              <h3>Optimization Recommendations</h3>
+              <div className="recommendation-list">
+                {optimizationRecommendations.map((item, idx) => {
+                  let currentValue = null;
+                  let alreadySet = false;
+                  if (item.configPatch && configText && instance?.type) {
+                    currentValue = getCurrentConfigValue(instance.type, configText, item.configPatch.key);
+                    // Normalize for boolean and number
+                    if (item.configPatch.type === "boolean") {
+                      alreadySet = String(currentValue).toLowerCase() === String(item.configPatch.value).toLowerCase() ||
+                        (item.configPatch.value === true && ["on", "1", "true", "yes"].includes(String(currentValue).toLowerCase()));
+                    } else if (item.configPatch.type === "number") {
+                      alreadySet = Number(currentValue) === Number(item.configPatch.value);
+                    } else {
+                      alreadySet = String(currentValue).trim() === String(item.configPatch.value).trim();
+                    }
+                  }
+                  return (
+                    <article key={`${item.title}-${idx}`} className={`recommendation-item ${item.severity} ${item.category || ''}`}>
+                      <div className="recommendation-header">
+                        <span className={`recommendation-label ${item.category || ''}`}>{item.category === 'issue' ? 'Issue' : item.category === 'best-practice' ? 'Best Practice' : 'Recommendation'}</span>
+                        {item.configPatch ? (
+                          <>
+                            <span className="config-value-badge">
+                              Current: {currentValue !== null && currentValue !== undefined && String(currentValue).length > 0 ? <b>{String(currentValue)}</b> : <i>Not set</i>}
+                              {alreadySet && <span className="already-set">OK</span>}
+                            </span>
+                            {!alreadySet && (
+                              <button
+                                type="button"
+                                className="btn tiny apply-btn"
+                                onClick={async () => {
+                                  if (!instance?.id || !item.configPatch) return;
+                                  try {
+                                    await api.updateInstanceConfigOptions(
+                                      instance.id,
+                                      { [item.configPatch.key]: item.configPatch.value },
+                                      true
+                                    );
+                                    alert('Configuration applied and container restarted.');
+                                  } catch (err) {
+                                    alert('Failed to apply configuration: ' + (err?.message || err));
+                                  }
+                                }}
+                              >
+                                Apply
+                              </button>
+                            )}
+                          </>
+                        ) : null}
+                      </div>
+                      <p className="recommendation-title">{item.title}</p>
+                      <p className="recommendation-detail">{item.detail}</p>
+                    </article>
+                  );
+                })}
+              </div>
             </div>
           )}
           {!containerMetrics && !instanceMetrics && (
@@ -950,7 +1465,26 @@ export default function InstanceSettingsPanel({
       {/* ── Container ── */}
       {!isDatabaseView && activeTab === "container" && (
         <div className="tab-content">
-          {detailsLoading && <p>Loading container details…</p>}
+          <p className="warn-box">Changes to user, password, or host port will restart the container.</p>
+          <form onSubmit={handleSave} className="settings-form">
+            <label>Name<input value={form?.name || ""} onChange={(e) => updateField("name", e.target.value)} required /></label>
+            <label>
+              Type
+              <input value={typeLabel(form?.type)} disabled readOnly />
+            </label>
+            <label>External Host Port<input value={form?.hostPort || ""} onChange={(e) => updateField("hostPort", e.target.value)} /></label>
+            <label>User<input value={form?.user || ""} onChange={(e) => updateField("user", e.target.value)} /></label>
+            <label>Password (leave empty to keep current)<input type="password" value={form?.password || ""} onChange={(e) => updateField("password", e.target.value)} /></label>
+            {form?.type === "mongodb" && (
+              <label>Mongo URI (optional)<input value={form?.mongoUri || ""} onChange={(e) => updateField("mongoUri", e.target.value)} /></label>
+            )}
+            <div className="form-actions">
+              <button type="submit" className="btn btn-primary" disabled={busy}>Save Settings</button>
+            </div>
+          </form>
+
+          <div className="settings-subsection">
+          {detailsLoading && <p>Loading container details...</p>}
           {!detailsLoading && detailsError && <p className="tree-note error">{detailsError}</p>}
           {!detailsLoading && containerDetails && (
             <>
@@ -1016,17 +1550,59 @@ export default function InstanceSettingsPanel({
               </div>
             </>
           )}
+          </div>
         </div>
       )}
 
       {/* ── Database Permissions ── */}
       {isDatabaseView && (
         <div className="tab-content">
+          <div className="dash-row">
+            <div className="dash-card" style={{ flex: 1 }}>
+              <h3>Database Info</h3>
+              <dl className="dash-dl">
+                <dt>Name</dt><dd>{displayDatabase || "—"}</dd>
+                <dt>Type</dt><dd>{typeName}</dd>
+                <dt>Host</dt><dd>{host}</dd>
+                <dt>Port</dt><dd>{port || "—"}</dd>
+                <dt>{objectLabel}</dt>
+                <dd>
+                  {typeof databaseInfo?.objectCount === "number"
+                    ? formatCount(databaseInfo.objectCount)
+                    : "—"}
+                </dd>
+              </dl>
+            </div>
+            <div className="dash-card" style={{ flex: 1 }}>
+              <h3>Actions</h3>
+              <p className="tree-note">
+                Remove this database and all contained objects.
+              </p>
+              <button
+                type="button"
+                className="btn danger"
+                disabled={!canManageAccess}
+                onClick={() => {
+                  if (!instance?.id || !displayDatabase) return;
+                  if (
+                    window.confirm(
+                      `Delete database '${displayDatabase}'? This cannot be undone.`,
+                    )
+                  ) {
+                    onDeleteDatabase?.(instance.id, displayDatabase);
+                  }
+                }}
+              >
+                Delete Database
+              </button>
+            </div>
+          </div>
+
           <div className="section-heading">
             <h3>Database Permissions</h3>
             <button type="button" className="btn tiny" onClick={reloadPermissions} disabled={permissionsLoading || !canManageAccess}>Reload</button>
           </div>
-          {permissionsLoading && <p>Loading permissions…</p>}
+          {permissionsLoading && <p>Loading permissions...</p>}
           {!permissionsLoading && permissionsError && <p className="tree-note error">{permissionsError}</p>}
           {!permissionsLoading && !permissionsError && permissions.length === 0 && <p>No users found.</p>}
           {!permissionsLoading && permissions.length > 0 && (
@@ -1043,7 +1619,8 @@ export default function InstanceSettingsPanel({
                         <td>{user.hasAccess ? "Granted" : "Revoked"}</td>
                         <td>
                           <button type="button" className="btn tiny" disabled={savingPermissionKey === key} onClick={() => togglePermission(user)}>
-                            {savingPermissionKey === key ? "Saving…" : user.hasAccess ? "Revoke" : "Grant"}
+                            {savingPermissionKey === key ? "Saving..." : user.hasAccess ? "Revoke" : "Grant"}
+                            {savingPermissionKey === key ? "Saving..." : user.hasAccess ? "Revoke" : "Grant"}
                           </button>
                         </td>
                       </tr>

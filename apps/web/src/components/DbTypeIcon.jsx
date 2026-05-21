@@ -20,6 +20,36 @@ export default function DbTypeIcon({ type, size = 18 }) {
     );
   }
 
+  if (t === "mysql") {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" style={style}>
+        <path d="M4.4 10.8c0-2.9 2.1-5.3 5-5.3 1.2 0 2.2.4 2.9 1" />
+        <path d="M3.8 8.8c.8.9 2.2 1.2 3.7 1.2 1.8 0 3.6-.5 4.7-1.6" />
+        <path d="M4.2 12.7c1.1-.2 2-.8 2.7-1.8" />
+      </svg>
+    );
+  }
+
+  if (t === "influxdb") {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" style={style}>
+        <circle cx="8" cy="8" r="5.2" />
+        <path d="M8 8V4.7" />
+        <path d="M8 8L10.6 9.4" />
+      </svg>
+    );
+  }
+
+  if (t === "prometheus") {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" style={style}>
+        <path d="M3.4 10.7c.8-2 2.4-3.3 4.6-3.8 2-.5 3.6-1.5 4.6-3.2" />
+        <circle cx="4.1" cy="11.5" r="1.2" />
+        <circle cx="12" cy="3.9" r="1" />
+      </svg>
+    );
+  }
+
   // mariadb / default
   return (
     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" style={style}>

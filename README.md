@@ -5,8 +5,11 @@ Web-Applikation zur Verwaltung mehrerer Datenbank-Instanzen auf einem Server.
 Unterstuetzte Typen:
 
 - MariaDB
+- MySQL
 - PostgreSQL
 - MongoDB
+- InfluxDB
+- Prometheus
 
 Funktionen:
 
@@ -57,7 +60,7 @@ Mit Docker Compose werden gestartet:
 Hinweis:
 
 - Datenbank-Container werden **nicht** automatisch gestartet.
-- Neue DB-Container (MariaDB/PostgreSQL/MongoDB) werden erst beim Anlegen einer Instanz in der Web-App erstellt.
+- Neue DB-Container (MariaDB/MySQL/PostgreSQL/MongoDB/InfluxDB/Prometheus) werden erst beim Anlegen einer Instanz in der Web-App erstellt.
 - Dadurch sind mehrere Instanzen mit unterschiedlichen Host-Ports moeglich.
 
 Starten:
@@ -108,8 +111,11 @@ make demo-data
 Erzeugt werden:
 
 - `demo-mariadb` (Tabellen `customers`, `orders`)
+- `demo-mysql` (Tabellen `customers`, `orders`)
 - `demo-postgres` (Tabellen `customers`, `orders`)
 - `demo-mongo` (Collections `customers`, `orders`)
+- `demo-influx` (Bucket `demo-bucket`, Measurements `customers`, `orders`)
+- `demo-prometheus` (eingebaute Metrics, z. B. `up`, `prometheus_build_info`)
 
 ### Dynamische DB-Container in der Web-App
 
@@ -124,7 +130,7 @@ Die API erstellt dann automatisch einen eigenen DB-Container inklusive Daten-Vol
 ## Nutzung
 
 1. Im linken Bereich `Neue Instanz anlegen` klicken.
-2. Typ waehlen (MariaDB/PostgreSQL/MongoDB) und Verbindungsdaten eintragen.
+2. Typ waehlen (MariaDB/MySQL/PostgreSQL/MongoDB/InfluxDB/Prometheus) und Verbindungsdaten eintragen.
 3. Speichern und mit `Test` pruefen.
 4. Im Explorer Tabellen/Collections laden.
 5. Ueber den Query Editor Daten lesen und bearbeiten.

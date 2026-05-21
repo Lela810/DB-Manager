@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "./api/client";
+import { api, setAuthToken } from "./api/client";
 import ExplorerPanel from "./components/ExplorerPanel";
 import InstanceForm from "./components/InstanceForm";
 import InstanceSettingsPanel from "./components/InstanceSettingsPanel";
 import InstanceTree from "./components/InstanceTree";
+
+const AUTH_TOKEN_KEY = "dbm-auth-token";
 
 function nowLabel() {
   return new Date().toLocaleTimeString("en-GB", { hour12: false });
@@ -47,6 +49,43 @@ function buildConnectionDetails(instance) {
       `User: ${user}`,
       `Password: ${password}`,
       `URI: mongodb://${user}:${password}@${host}:${port}/${database || "admin"}?authSource=admin`,
+    ].join("\n");
+  }
+
+  if (instance?.type === "influxdb") {
+    return [
+      `Name: ${instance?.name || ""}`,
+      `Type: InfluxDB`,
+      `Host: ${host}`,
+      `Port: ${port}`,
+      `Org: ${user}`,
+      `Bucket: ${database}`,
+      `Token: ${password}`,
+      `URI: http://${host}:${port}`,
+    ].join("\n");
+  }
+
+  if (instance?.type === "prometheus") {
+    return [
+      `Name: ${instance?.name || ""}`,
+      `Type: Prometheus`,
+      `Host: ${host}`,
+      `Port: ${port}`,
+      `Datasource: ${database || "prometheus"}`,
+      `URI: http://${host}:${port}`,
+    ].join("\n");
+  }
+
+  if (instance?.type === "mysql") {
+    return [
+      `Name: ${instance?.name || ""}`,
+      `Type: MySQL`,
+      `Host: ${host}`,
+      `Port: ${port}`,
+      `Database: ${database}`,
+      `User: ${user}`,
+      `Password: ${password}`,
+      `URI: mysql://${user}:${password}@${host}:${port}/${database}`,
     ].join("\n");
   }
 
@@ -146,6 +185,25 @@ function buildSqlUpdate(instance, database, entity, originalRow, updatedRow) {
 }
 
 export default function App() {
+  const [authChecked, setAuthChecked] = useState(false);
+  const [setupComplete, setSetupComplete] = useState(true);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [setupBusy, setSetupBusy] = useState(false);
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [setupForm, setSetupForm] = useState({
+    connectionHost: "",
+    password: "",
+    confirmPassword: "",
+  });
+  const [loginPassword, setLoginPassword] = useState("");
+  const [passwordForm, setPasswordForm] = useState({
+    currentPassword: "",
+    newPassword: "",
+    confirmPassword: "",
+  });
   const [instances, setInstances] = useState([]);
   const [selectedNode, setSelectedNode] = useState(null);
   const [treeState, setTreeState] = useState({});
@@ -168,14 +226,183 @@ export default function App() {
     return instances.find((item) => item.id === selectedNode.instanceId) || null;
   }, [instances, selectedNode]);
 
+  const selectedDatabaseNode = useMemo(() => {
+    if (selectedNode?.kind !== "database" || !selectedNode.instanceId || !selectedNode.database) {
+      return null;
+    }
+    const instanceState = treeState[selectedNode.instanceId];
+    return (instanceState?.databases || []).find((db) => db.name === selectedNode.database) || null;
+  }, [selectedNode, treeState]);
+
   const appendLog = useCallback((message, level = "info") => {
     setLogEntries((prev) => [...prev, { ts: nowLabel(), level, message }]);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function bootstrapAuth() {
+      try {
+        const status = await api.getSetupStatus();
+        if (cancelled) return;
+
+        const setupDone = Boolean(status?.setupComplete);
+        setSetupComplete(setupDone);
+        setSetupForm((prev) => ({
+          ...prev,
+          connectionHost: prev.connectionHost || String(status?.connectionHost || ""),
+        }));
+
+        if (!setupDone) {
+          setIsAuthenticated(false);
+          setAuthChecked(true);
+          return;
+        }
+
+        const storedToken = localStorage.getItem(AUTH_TOKEN_KEY) || "";
+        if (!storedToken) {
+          setIsAuthenticated(false);
+          setAuthChecked(true);
+          return;
+        }
+
+        setAuthToken(storedToken);
+        try {
+          await api.getAuthSession();
+          if (!cancelled) {
+            setIsAuthenticated(true);
+          }
+        } catch {
+          setAuthToken("");
+          localStorage.removeItem(AUTH_TOKEN_KEY);
+          if (!cancelled) {
+            setIsAuthenticated(false);
+          }
+        }
+
+        if (!cancelled) {
+          setAuthChecked(true);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setAuthError(error.message || "Failed to initialize authentication state.");
+          setAuthChecked(true);
+        }
+      }
+    }
+
+    bootstrapAuth();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
     if (!consolePanelRef.current) return;
     consolePanelRef.current.scrollTop = consolePanelRef.current.scrollHeight;
   }, [logEntries]);
+
+  async function submitInitialSetup(event) {
+    event.preventDefault();
+    setAuthError("");
+
+    const password = setupForm.password;
+    const confirmPassword = setupForm.confirmPassword;
+    const connectionHost = String(setupForm.connectionHost || "").trim();
+
+    if (password.length < 8) {
+      setAuthError("Password must be at least 8 characters long.");
+      return;
+    }
+    if (password !== confirmPassword) {
+      setAuthError("Password confirmation does not match.");
+      return;
+    }
+    if (!connectionHost) {
+      setAuthError("Server IP or FQDN is required.");
+      return;
+    }
+
+    setSetupBusy(true);
+    try {
+      const response = await api.initializeSetup({ password, connectionHost });
+      const token = String(response?.token || "");
+      if (!token) {
+        throw new Error("Setup succeeded but no session token was returned.");
+      }
+      setAuthToken(token);
+      localStorage.setItem(AUTH_TOKEN_KEY, token);
+      setSetupComplete(true);
+      setIsAuthenticated(true);
+      setSetupForm((prev) => ({ ...prev, password: "", confirmPassword: "" }));
+      appendLog("Initial setup completed.", "success");
+    } catch (error) {
+      setAuthError(error.message || "Failed to complete initial setup.");
+    } finally {
+      setSetupBusy(false);
+    }
+  }
+
+  async function submitLogin(event) {
+    event.preventDefault();
+    setAuthError("");
+    if (!loginPassword) {
+      setAuthError("Password is required.");
+      return;
+    }
+
+    setLoginBusy(true);
+    try {
+      const response = await api.login(loginPassword);
+      const token = String(response?.token || "");
+      if (!token) {
+        throw new Error("Login succeeded but no session token was returned.");
+      }
+      setAuthToken(token);
+      localStorage.setItem(AUTH_TOKEN_KEY, token);
+      setIsAuthenticated(true);
+      setLoginPassword("");
+      appendLog("Authentication successful.", "success");
+    } catch (error) {
+      setAuthError(error.message || "Login failed.");
+    } finally {
+      setLoginBusy(false);
+    }
+  }
+
+  async function submitPasswordChange(event) {
+    event.preventDefault();
+    setAuthError("");
+    if (passwordForm.newPassword.length < 8) {
+      setAuthError("New password must be at least 8 characters long.");
+      return;
+    }
+    if (passwordForm.newPassword !== passwordForm.confirmPassword) {
+      setAuthError("New password confirmation does not match.");
+      return;
+    }
+
+    setPasswordBusy(true);
+    try {
+      const response = await api.changePassword({
+        currentPassword: passwordForm.currentPassword,
+        newPassword: passwordForm.newPassword,
+      });
+      const token = String(response?.token || "");
+      if (!token) {
+        throw new Error("Password changed but no session token was returned.");
+      }
+      setAuthToken(token);
+      localStorage.setItem(AUTH_TOKEN_KEY, token);
+      setPasswordForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
+      setSettingsOpen(false);
+      appendLog("Password updated.", "success");
+    } catch (error) {
+      setAuthError(error.message || "Failed to change password.");
+    } finally {
+      setPasswordBusy(false);
+    }
+  }
 
   const loadInstances = useCallback(async () => {
     const list = await api.getInstances();
@@ -214,12 +441,18 @@ export default function App() {
   }, [selectedNode]);
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      return;
+    }
     loadInstances().catch((error) => {
       appendLog(error.message, "error");
     });
-  }, [appendLog, loadInstances]);
+  }, [appendLog, isAuthenticated, loadInstances]);
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      return;
+    }
     if (!selectedInstance || !isRunning(selectedInstance)) {
       setInstanceMetrics(null);
       return;
@@ -229,7 +462,7 @@ export default function App() {
       .getInstanceMetrics(selectedInstance.id)
       .then(setInstanceMetrics)
       .catch(() => setInstanceMetrics(null));
-  }, [selectedInstance]);
+  }, [isAuthenticated, selectedInstance]);
 
   const loadDatabases = useCallback(
     async (instanceId) => {
@@ -420,6 +653,43 @@ export default function App() {
       await api.deleteInstance(id);
       appendLog("Instance deleted.", "success");
       await loadInstances();
+    } catch (error) {
+      appendLog(error.message, "error");
+    }
+  }
+
+  async function removeDatabase(instanceId, databaseName) {
+    try {
+      if (!instanceId || !databaseName) {
+        return;
+      }
+      await api.deleteDatabase(instanceId, databaseName);
+      appendLog(`Database '${databaseName}' deleted.`, "success");
+      if (
+        selectedNode?.kind === "database" &&
+        selectedNode.instanceId === instanceId &&
+        selectedNode.database === databaseName
+      ) {
+        setSelectedNode({ kind: "instance", instanceId });
+      }
+      await loadDatabases(instanceId);
+    } catch (error) {
+      appendLog(error.message, "error");
+    }
+  }
+
+  async function removeCollection(instanceId, collectionName, databaseName) {
+    try {
+      if (!instanceId || !collectionName) {
+        return;
+      }
+      await api.deleteEntity(instanceId, collectionName, databaseName || "");
+      appendLog(`Collection '${collectionName}' deleted.`, "success");
+      setDataRows([]);
+      setActiveEntity("");
+      setShowExplorer(false);
+      setSelectedNode({ kind: "instance", instanceId });
+      await loadDatabases(instanceId);
     } catch (error) {
       appendLog(error.message, "error");
     }
@@ -636,12 +906,15 @@ export default function App() {
   }, [activeDatabase, activeEntity, appendLog, loadDatabases, loadData, loadInstances, loadTables, selectedInstance, selectedNode, treeState]);
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      return;
+    }
     const timer = window.setInterval(() => {
       refreshAll({ silent: true });
     }, 5000);
 
     return () => window.clearInterval(timer);
-  }, [refreshAll]);
+  }, [isAuthenticated, refreshAll]);
 
   async function createDatabaseOrCollection() {
     if (!selectedInstance) {
@@ -675,6 +948,101 @@ export default function App() {
   const createEntityLabel =
     isMongo(selectedInstance) ? "Collection" : "Database";
 
+  if (!authChecked) {
+    return (
+      <div className="auth-shell">
+        <section className="panel auth-card">
+          <h1>DB Manager</h1>
+          <p>Checking setup status...</p>
+        </section>
+      </div>
+    );
+  }
+
+  if (!setupComplete) {
+    return (
+      <div className="auth-shell">
+        <section className="panel auth-card">
+          <h1>Initial Setup</h1>
+          <p>Define an app password and the server IP or FQDN shown in connection info.</p>
+          <form onSubmit={submitInitialSetup}>
+            <label>
+              Server IP or FQDN
+              <input
+                value={setupForm.connectionHost}
+                onChange={(event) =>
+                  setSetupForm((prev) => ({ ...prev, connectionHost: event.target.value }))
+                }
+                placeholder="e.g. 192.168.1.10 or db.example.com"
+                autoComplete="off"
+                required
+              />
+            </label>
+            <label>
+              App Password
+              <input
+                type="password"
+                value={setupForm.password}
+                onChange={(event) =>
+                  setSetupForm((prev) => ({ ...prev, password: event.target.value }))
+                }
+                autoComplete="new-password"
+                required
+              />
+            </label>
+            <label>
+              Confirm Password
+              <input
+                type="password"
+                value={setupForm.confirmPassword}
+                onChange={(event) =>
+                  setSetupForm((prev) => ({ ...prev, confirmPassword: event.target.value }))
+                }
+                autoComplete="new-password"
+                required
+              />
+            </label>
+            {authError ? <p className="auth-error">{authError}</p> : null}
+            <div className="form-actions">
+              <button type="submit" className="btn btn-primary" disabled={setupBusy}>
+                {setupBusy ? "Saving..." : "Complete Setup"}
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return (
+      <div className="auth-shell">
+        <section className="panel auth-card">
+          <h1>Login Required</h1>
+          <p>Enter the app password to continue.</p>
+          <form onSubmit={submitLogin}>
+            <label>
+              Password
+              <input
+                type="password"
+                value={loginPassword}
+                onChange={(event) => setLoginPassword(event.target.value)}
+                autoComplete="current-password"
+                required
+              />
+            </label>
+            {authError ? <p className="auth-error">{authError}</p> : null}
+            <div className="form-actions">
+              <button type="submit" className="btn btn-primary" disabled={loginBusy}>
+                {loginBusy ? "Signing In..." : "Sign In"}
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -683,6 +1051,21 @@ export default function App() {
           <p>Manage instances and data objects in one place</p>
         </div>
         <div className="top-actions toolbar">
+          <button
+            type="button"
+            className="btn icon-btn"
+            onClick={() => {
+              setAuthError("");
+              setSettingsOpen(true);
+            }}
+            title="App Settings"
+            aria-label="App Settings"
+          >
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <path d="M6.3 2.1h3.4l.4 1.7a4.9 4.9 0 0 1 1 .6l1.6-.6 1.7 2.9-1.3 1a4.7 4.7 0 0 1 0 1.2l1.3 1-1.7 2.9-1.6-.6a4.9 4.9 0 0 1-1 .6l-.4 1.7H6.3l-.4-1.7a4.9 4.9 0 0 1-1-.6l-1.6.6-1.7-2.9 1.3-1a4.7 4.7 0 0 1 0-1.2l-1.3-1 1.7-2.9 1.6.6a4.9 4.9 0 0 1 1-.6z" />
+              <circle cx="8" cy="8" r="2.1" />
+            </svg>
+          </button>
           <button type="button" className="btn" onClick={refreshAll}>
             Refresh
           </button>
@@ -714,15 +1097,29 @@ export default function App() {
           {selectedNode?.kind === "instance" ? (
             <InstanceSettingsPanel instance={selectedInstance} onSave={saveInstanceSettings} busy={saveBusy} database="" instanceMetrics={instanceMetrics} onDelete={removeInstance} />
           ) : selectedNode?.kind === "database" ? (
-            <InstanceSettingsPanel instance={selectedInstance} onSave={saveInstanceSettings} busy={saveBusy} database={selectedNode.database} instanceMetrics={instanceMetrics} onDelete={removeInstance} />
+            <InstanceSettingsPanel
+              instance={selectedInstance}
+              onSave={saveInstanceSettings}
+              busy={saveBusy}
+              database={selectedNode.database}
+              instanceMetrics={instanceMetrics}
+              onDelete={removeInstance}
+              onDeleteDatabase={removeDatabase}
+              databaseInfo={{
+                objectCount: selectedDatabaseNode?.tables?.length,
+                objectsLoaded: Boolean(selectedDatabaseNode?.tables),
+              }}
+            />
           ) : (
             <ExplorerPanel
               selected={selectedInstance}
               selectedEntity={activeEntity}
+              selectedDatabase={activeDatabase}
               onLoadData={(id, entity) => loadData(id, entity, activeDatabase)}
               dataRows={dataRows}
               onRunQuery={runQuery}
               onSaveRow={saveRow}
+              onDeleteEntity={removeCollection}
             />
           )}
         </section>
@@ -744,6 +1141,72 @@ export default function App() {
         <div className="modal-overlay" role="dialog" aria-modal="true">
           <div className="modal-card">
             <InstanceForm selected={null} onSave={createInstance} onCancel={() => setCreateOpen(false)} busy={createBusy} />
+          </div>
+        </div>
+      )}
+
+      {settingsOpen && (
+        <div className="modal-overlay" role="dialog" aria-modal="true">
+          <div className="modal-card">
+            <section className="panel">
+              <h2>App Settings</h2>
+              <form onSubmit={submitPasswordChange}>
+                <label>
+                  Current Password
+                  <input
+                    type="password"
+                    value={passwordForm.currentPassword}
+                    onChange={(event) =>
+                      setPasswordForm((prev) => ({ ...prev, currentPassword: event.target.value }))
+                    }
+                    autoComplete="current-password"
+                    required
+                  />
+                </label>
+                <label>
+                  New Password
+                  <input
+                    type="password"
+                    value={passwordForm.newPassword}
+                    onChange={(event) =>
+                      setPasswordForm((prev) => ({ ...prev, newPassword: event.target.value }))
+                    }
+                    autoComplete="new-password"
+                    required
+                  />
+                </label>
+                <label>
+                  Confirm New Password
+                  <input
+                    type="password"
+                    value={passwordForm.confirmPassword}
+                    onChange={(event) =>
+                      setPasswordForm((prev) => ({ ...prev, confirmPassword: event.target.value }))
+                    }
+                    autoComplete="new-password"
+                    required
+                  />
+                </label>
+                {authError ? <p className="auth-error">{authError}</p> : null}
+                <div className="form-actions">
+                  <button type="submit" className="btn btn-primary" disabled={passwordBusy}>
+                    {passwordBusy ? "Saving..." : "Change Password"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      setSettingsOpen(false);
+                      setAuthError("");
+                      setPasswordForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
+                    }}
+                    disabled={passwordBusy}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            </section>
           </div>
         </div>
       )}

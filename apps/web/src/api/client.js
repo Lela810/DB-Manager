@@ -1,12 +1,26 @@
 const BASE_URL = import.meta.env.VITE_API_URL || '/api';
+let authToken = '';
+
+export function setAuthToken(token) {
+	authToken = String(token || '').trim();
+}
 
 async function request(path, options = {}) {
+	const useAuth = options.skipAuth !== true;
+	const headers = {
+		'Content-Type': 'application/json',
+		...(options.headers || {}),
+	};
+	if (useAuth && authToken) {
+		headers.Authorization = `Bearer ${authToken}`;
+	}
+
+	const fetchOptions = { ...options };
+	delete fetchOptions.skipAuth;
+
 	const response = await fetch(`${BASE_URL}${path}`, {
-		headers: {
-			'Content-Type': 'application/json',
-			...(options.headers || {}),
-		},
-		...options,
+		headers,
+		...fetchOptions,
 	});
 
 	if (!response.ok) {
@@ -22,6 +36,25 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+	getSetupStatus: () => request('/setup/status', { skipAuth: true }),
+	initializeSetup: (payload) =>
+		request('/setup', {
+			method: 'POST',
+			body: JSON.stringify(payload),
+			skipAuth: true,
+		}),
+	login: (password) =>
+		request('/auth/login', {
+			method: 'POST',
+			body: JSON.stringify({ password }),
+			skipAuth: true,
+		}),
+	changePassword: (payload) =>
+		request('/auth/password', {
+			method: 'POST',
+			body: JSON.stringify(payload),
+		}),
+	getAuthSession: () => request('/auth/session'),
 	getRuntimeInfo: () => request('/runtime'),
 	getSystemMetrics: () => request('/system/metrics'),
 	getInstances: () => request('/instances'),
@@ -38,6 +71,18 @@ export const api = {
 	stopInstance: (id) => request(`/instances/${id}/stop`, { method: 'POST' }),
 	getInstanceMetrics: (id) => request(`/instances/${id}/metrics`),
 	getContainerDetails: (id) => request(`/instances/${id}/container-details`),
+	getInstanceConfigFile: (id) => request(`/instances/${id}/config-file`),
+	getInstanceConfigOptions: (id) => request(`/instances/${id}/config-options`),
+	updateInstanceConfigFile: (id, content, restart = true) =>
+		request(`/instances/${id}/config-file`, {
+			method: 'PUT',
+			body: JSON.stringify({ content, restart }),
+		}),
+	updateInstanceConfigOptions: (id, values, restart = true) =>
+		request(`/instances/${id}/config-options`, {
+			method: 'PUT',
+			body: JSON.stringify({ values, restart }),
+		}),
 	getInstanceLogs: (id, tail = 300) =>
 		request(`/instances/${id}/logs?tail=${encodeURIComponent(tail)}`),
 	createInstanceShellSession: (id) =>
@@ -104,11 +149,22 @@ export const api = {
 			method: 'POST',
 			body: JSON.stringify({ name }),
 		}),
+	deleteDatabase: (id, name) =>
+		request(`/explorer/${id}/databases/${encodeURIComponent(name)}`, {
+			method: 'DELETE',
+		}),
 	createTable: (id, database, name) =>
 		request(`/explorer/${id}/tables`, {
 			method: 'POST',
 			body: JSON.stringify({ database, name }),
 		}),
+	deleteEntity: (id, name, database = '') =>
+		request(
+			`/explorer/${id}/entities/${encodeURIComponent(name)}?database=${encodeURIComponent(database)}`,
+			{
+				method: 'DELETE',
+			},
+		),
 	runQuery: (id, query, params = []) =>
 		request(`/explorer/${id}/query`, {
 			method: 'POST',

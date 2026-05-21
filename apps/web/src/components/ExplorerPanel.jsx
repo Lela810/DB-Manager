@@ -3,10 +3,12 @@ import { useEffect, useMemo, useState } from "react";
 export default function ExplorerPanel({
   selected,
   selectedEntity,
+  selectedDatabase,
   onLoadData,
   dataRows,
   onRunQuery,
   onSaveRow,
+  onDeleteEntity,
 }) {
   const isMongo = selected?.type === "mongodb";
   const [query, setQuery] = useState("SELECT * FROM table_name LIMIT 50;");
@@ -143,6 +145,35 @@ export default function ExplorerPanel({
       </div>
 
       {selectedEntity && <p className="explorer-caption">Viewing {isMongo ? "collection" : "table"}: <strong>{selectedEntity}</strong></p>}
+
+      {isMongo && selectedEntity && (
+        <div className="warn-box" style={{ marginBottom: "0.7rem" }}>
+          <div className="section-heading">
+            <strong>Collection Info</strong>
+            <button
+              type="button"
+              className="btn danger tiny"
+              onClick={() => {
+                if (
+                  window.confirm(
+                    `Delete collection '${selectedEntity}'? This cannot be undone.`,
+                  )
+                ) {
+                  onDeleteEntity?.(selected.id, selectedEntity, selectedDatabase);
+                }
+              }}
+            >
+              Delete Collection
+            </button>
+          </div>
+          <p style={{ margin: "0.45rem 0 0" }}>
+            Database: <strong>{selectedDatabase || selected.database || "admin"}</strong>
+          </p>
+          <p style={{ margin: "0.2rem 0 0" }}>
+            Loaded entries: <strong>{dataRows.length}</strong>
+          </p>
+        </div>
+      )}
 
       <div className="table-wrap">
         <table>

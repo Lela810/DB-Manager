@@ -36,7 +36,7 @@ export async function collectSystemMetrics() {
 
 export async function collectInstanceMetrics(instance) {
 	return withInstanceConnection(instance, async (ctx) => {
-		if (ctx.type === 'mariadb') {
+		if (ctx.type === 'mariadb' || ctx.type === 'mysql') {
 			const [statusRows, summaryRows] = await Promise.all([
 				ctx.conn.query("SHOW STATUS LIKE 'Threads_connected'"),
 				ctx.conn.query(`
@@ -52,7 +52,7 @@ export async function collectInstanceMetrics(instance) {
 			const summary = summaryRows[0] || {};
 			return {
 				ts: new Date().toISOString(),
-				engine: 'MariaDB',
+				engine: ctx.type === 'mysql' ? 'MySQL' : 'MariaDB',
 				activeConnections: toWholeNumber(statusRows[0]?.Value),
 				databaseCount: toWholeNumber(summary.databaseCount),
 				tableCount: toWholeNumber(summary.tableCount),
@@ -90,6 +90,74 @@ export async function collectInstanceMetrics(instance) {
 				entryCount: toWholeNumber(entryRows.rows[0]?.count),
 				storageUsageBytes: Number(sizeRows.rows[0]?.bytes || 0),
 				objectCount: toWholeNumber(tableRows.rows[0]?.count),
+			};
+		}
+
+		if (ctx.type === 'influxdb') {
+			const [bucketsResponse, metricsResponse] = await Promise.all([
+				fetch(
+					`${ctx.baseUrl}/api/v2/buckets?org=${encodeURIComponent(ctx.org || '')}`,
+					{ headers: ctx.headers || {} },
+				),
+				fetch(`${ctx.baseUrl}/metrics`),
+			]);
+
+			if (!bucketsResponse.ok) {
+				throw new Error('Failed to fetch InfluxDB metrics.');
+			}
+
+			const bucketsPayload = await bucketsResponse.json();
+			const metricsText = metricsResponse.ok
+				? await metricsResponse.text()
+				: '';
+
+			const seriesMatch = metricsText.match(
+				/^influxdb_storage_series\s+(\d+(?:\.\d+)?)$/m,
+			);
+			const storageMatch = metricsText.match(
+				/^influxdb_storage_disk_bytes\s+(\d+(?:\.\d+)?)$/m,
+			);
+
+			const bucketCount = (bucketsPayload.buckets || []).length;
+			return {
+				ts: new Date().toISOString(),
+				engine: 'InfluxDB',
+				activeConnections: 0,
+				databaseCount: toWholeNumber(bucketCount),
+				tableCount: 0,
+				entryCount: toWholeNumber(seriesMatch?.[1]),
+				storageUsageBytes: Number(storageMatch?.[1] || 0),
+				objectCount: toWholeNumber(seriesMatch?.[1]),
+			};
+		}
+
+		if (ctx.type === 'prometheus') {
+			const [targetsResponse, metricsResponse] = await Promise.all([
+				fetch(`${ctx.baseUrl}/api/v1/targets`),
+				fetch(`${ctx.baseUrl}/api/v1/label/__name__/values`),
+			]);
+
+			if (!targetsResponse.ok || !metricsResponse.ok) {
+				throw new Error('Failed to fetch Prometheus metrics.');
+			}
+
+			const targetsPayload = await targetsResponse.json();
+			const metricsPayload = await metricsResponse.json();
+			const activeTargets =
+				targetsPayload?.data?.activeTargets?.length || 0;
+			const metricNames = Array.isArray(metricsPayload?.data)
+				? metricsPayload.data
+				: [];
+
+			return {
+				ts: new Date().toISOString(),
+				engine: 'Prometheus',
+				activeConnections: toWholeNumber(activeTargets),
+				databaseCount: 1,
+				tableCount: toWholeNumber(metricNames.length),
+				entryCount: toWholeNumber(metricNames.length),
+				storageUsageBytes: 0,
+				objectCount: toWholeNumber(metricNames.length),
 			};
 		}
 

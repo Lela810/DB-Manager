@@ -88,6 +88,30 @@ async function createTable(instance, { database, name }) {
 	return { ok: true, name };
 }
 
+async function dropDatabase(instance, name) {
+	await withInstanceConnection(instance, async ({ client }) => {
+		const targetDb = client.db(name);
+		await targetDb.dropDatabase();
+	});
+	return { ok: true, name };
+}
+
+async function dropEntity(instance, { database, name }) {
+	await withInstanceConnection(instance, async ({ client, db }) => {
+		const targetDb = database ? client.db(database) : db;
+		try {
+			await targetDb.collection(name).drop();
+		} catch (error) {
+			const codeName = String(error?.codeName || '').toLowerCase();
+			const code = Number(error?.code || 0);
+			if (codeName !== 'namespacenotfound' && code !== 26) {
+				throw error;
+			}
+		}
+	});
+	return { ok: true, name };
+}
+
 async function listUsers(instance) {
 	return withInstanceConnection(instance, async ({ client }) => {
 		const out = await client.db('admin').command({ usersInfo: 1 });
@@ -152,6 +176,8 @@ export default {
 	runQuery,
 	createDatabase,
 	createTable,
+	dropDatabase,
+	dropEntity,
 	listUsers,
 	createUser,
 	updateUser,

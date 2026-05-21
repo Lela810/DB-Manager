@@ -1,8 +1,8 @@
 # DB-Manager
 
-Web-Applikation zur Verwaltung mehrerer Datenbank-Instanzen auf einem Server.
+DB-Manager is a web application to manage multiple database instances on one server.
 
-Unterstuetzte Typen:
+Supported database types:
 
 - MariaDB
 - MySQL
@@ -11,83 +11,94 @@ Unterstuetzte Typen:
 - InfluxDB
 - Prometheus
 
-Funktionen:
+Main features:
 
-- Instanzen anlegen, bearbeiten, loeschen
-- Verbindungen testen
-- Tabellen/Collections anzeigen
-- Daten einsehen und Querys direkt ausfuehren (aehnlich phpMyAdmin)
-- Wichtige Server- und DB-Metriken anzeigen
+- Create, edit, and delete instances
+- Test instance connections
+- Browse tables and collections
+- Run queries directly from the UI (similar to phpMyAdmin style workflows)
+- View server and database metrics
 
-## Projektstruktur
+## Project Structure
 
-- `apps/api`: Express API fuer Instanzverwaltung, Explorer und Metriken
-- `apps/web`: React Frontend
+- `apps/api`: Express API for instance management, explorer, and metrics
+- `apps/web`: React frontend
 
-## Voraussetzungen
+## Requirements
 
-- Node.js 20+
-- NPM 10+
-- Docker + Docker Compose (fuer den Containerbetrieb)
-- Zugriff vom Host auf die jeweiligen Datenbankserver
+- Docker
+- Docker Compose
 
-## Starten
+No local Node.js installation is required for setup or runtime.
 
-1. Abhaengigkeiten installieren:
+## Installation and Run (Docker Compose Only)
 
-```bash
-npm install
-```
+### Option A: Production-like (prebuilt images)
 
-2. Beide Apps starten:
+Uses `docker-compose.yml` and pulls prebuilt images from GHCR.
+
+Start:
 
 ```bash
-npm run dev
+docker compose up -d
 ```
 
-Danach:
-
-- Frontend: http://localhost:5173
-- API: http://localhost:4000
-
-## Docker (alles containerisiert)
-
-Mit Docker Compose werden gestartet:
-
-- Web UI (Nginx): `http://localhost:8000`
-- API: `http://localhost:4000`
-
-Hinweis:
-
-- Datenbank-Container werden **nicht** automatisch gestartet.
-- Neue DB-Container (MariaDB/MySQL/PostgreSQL/MongoDB/InfluxDB/Prometheus) werden erst beim Anlegen einer Instanz in der Web-App erstellt.
-- Dadurch sind mehrere Instanzen mit unterschiedlichen Host-Ports moeglich.
-
-Starten:
-
-```bash
-docker compose up -d --build
-```
-
-Status pruefen:
+Status:
 
 ```bash
 docker compose ps
 ```
 
-Stoppen:
+Stop:
 
 ```bash
 docker compose down
 ```
 
-Mit Loeschen aller Volumes (kompletter Daten-Reset):
+Full reset (including volumes):
 
 ```bash
 docker compose down -v
 ```
 
-## Makefile (Docker-Workflow)
+Services:
+
+- Web UI: `http://localhost:8000`
+- API: `http://localhost:4000`
+
+### Option B: Development (local image build)
+
+Uses `docker-compose-dev.yml` and builds images locally.
+
+Start:
+
+```bash
+docker compose -f docker-compose-dev.yml up -d --build
+```
+
+Status:
+
+```bash
+docker compose -f docker-compose-dev.yml ps
+```
+
+Stop:
+
+```bash
+docker compose -f docker-compose-dev.yml down
+```
+
+Full reset (including volumes):
+
+```bash
+docker compose -f docker-compose-dev.yml down -v
+```
+
+## Makefile Shortcuts (Dev Compose)
+
+All Make targets use `docker-compose-dev.yml`.
+
+Common commands:
 
 ```bash
 make up
@@ -97,47 +108,41 @@ make clean-volumes
 make demo-data
 ```
 
-Mit `make help` werden alle verfuegbaren Build/Start/Cleanup-Befehle angezeigt.
+List all targets:
 
-### Demo-Daten fuer Tests
+```bash
+make help
+```
 
-Mit folgendem Befehl werden Beispiel-Instanzen erstellt (falls noch nicht vorhanden)
-und mit Testdaten befuellt:
+## Demo Data
+
+Create demo instances (if missing) and seed test data:
 
 ```bash
 make demo-data
 ```
 
-Erzeugt werden:
+Created demo instances:
 
-- `demo-mariadb` (Tabellen `customers`, `orders`)
-- `demo-mysql` (Tabellen `customers`, `orders`)
-- `demo-postgres` (Tabellen `customers`, `orders`)
-- `demo-mongo` (Collections `customers`, `orders`)
-- `demo-influx` (Bucket `demo-bucket`, Measurements `customers`, `orders`)
-- `demo-prometheus` (eingebaute Metrics, z. B. `up`, `prometheus_build_info`)
+- `demo-mariadb` (tables `customers`, `orders`)
+- `demo-mysql` (tables `customers`, `orders`)
+- `demo-postgres` (tables `customers`, `orders`)
+- `demo-mongo` (collections `customers`, `orders`)
+- `demo-influx` (bucket `demo-bucket`, measurements `customers`, `orders`)
+- `demo-prometheus` (built-in metrics such as `up`, `prometheus_build_info`)
 
-### Dynamische DB-Container in der Web-App
+## Dynamic Managed DB Containers
 
-Beim Erstellen einer neuen Instanz:
+When creating a new instance in the UI:
 
-- Option `Docker Container automatisch erstellen/starten` aktivieren
-- `Host Port (extern)` individuell setzen (z. B. 3307, 3308, 5433 ...)
-- User/Passwort/Datenbank wie gewuenscht angeben
+- Enable automatic Docker container creation/start
+- Set a unique external host port (for example `3307`, `3308`, `5433`)
+- Provide user/password/database values as needed
 
-Die API erstellt dann automatisch einen eigenen DB-Container inklusive Daten-Volume.
+The API then creates and manages a dedicated DB container with its own data volume.
 
-## Nutzung
+## Security Notes
 
-1. Im linken Bereich `Neue Instanz anlegen` klicken.
-2. Typ waehlen (MariaDB/MySQL/PostgreSQL/MongoDB/InfluxDB/Prometheus) und Verbindungsdaten eintragen.
-3. Speichern und mit `Test` pruefen.
-4. Im Explorer Tabellen/Collections laden.
-5. Ueber den Query Editor Daten lesen und bearbeiten.
-
-## Hinweise zur Sicherheit
-
-- Zugangsdaten werden aktuell in `apps/api/data/instances.json` gespeichert.
-- Fuer Produktion sollte ein Secret-Store oder mindestens Verschluesselung eingesetzt werden.
-- Der Query Editor fuehrt Schreiboperationen aus. Deshalb API nur in geschuetzten Netzen betreiben.
-- Die Compose-Zugangsdaten sind nur fuer lokale Entwicklung gedacht und sollten fuer Produktion ersetzt werden.
+- Instance credentials are currently stored in `apps/api/data/instances.json`.
+- For production, use a secret store or at least encrypted credential storage.
+- The query editor supports write operations; run the API only in trusted networks.

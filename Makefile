@@ -1,4 +1,5 @@
 SHELL := /bin/bash
+COMPOSE_DEV := docker compose -f docker-compose-dev.yml
 
 HOST_IP ?= $(shell ip -o -4 addr show scope global 2>/dev/null | awk '$$2 !~ /^(docker|br-|veth|lo)/ {split($$4, a, "/"); if (a[1] !~ /^127\./ && a[1] !~ /^169\.254\./ && a[1] !~ /^192\.168\.65\./) {print a[1]; exit}}')
 export DB_MANAGER_HOST_IP := $(if $(HOST_IP),$(HOST_IP),127.0.0.1)
@@ -9,9 +10,9 @@ export DB_MANAGER_HOST_IP := $(if $(HOST_IP),$(HOST_IP),127.0.0.1)
 help:
 	@echo "DB-Manager Make Targets"
 	@echo "-----------------------"
-	@echo "make up             - Startet API + Web (mit Build)"
-	@echo "make up-api         - Startet nur API (mit Build)"
-	@echo "make up-web         - Startet Web + API (mit Build)"
+	@echo "make up             - Startet API + Web lokal (docker-compose-dev.yml, mit Build)"
+	@echo "make up-api         - Startet nur API lokal (docker-compose-dev.yml, mit Build)"
+	@echo "make up-web         - Startet Web + API lokal (docker-compose-dev.yml, mit Build)"
 	@echo "make down           - Stoppt den Stack"
 	@echo "make restart        - Neustart von API + Web"
 	@echo "make build          - Baut Docker-Images"
@@ -27,47 +28,47 @@ help:
 	@echo "make clean-all      - Umfassende Bereinigung (Volumes, Images, Prune)"
 
 up:
-	docker compose up -d --build
+	$(COMPOSE_DEV) up -d --build
 
 up-api:
-	docker compose up -d --build api
+	$(COMPOSE_DEV) up -d --build api
 
 up-web:
-	docker compose up -d --build web api
+	$(COMPOSE_DEV) up -d --build web api
 
 down:
-	docker compose down
+	$(COMPOSE_DEV) down
 
 restart:
-	docker compose down
-	docker compose up -d --build
+	$(COMPOSE_DEV) down
+	$(COMPOSE_DEV) up -d --build
 
 build:
-	docker compose build
+	$(COMPOSE_DEV) build
 
 logs:
-	docker compose logs -f
+	$(COMPOSE_DEV) logs -f
 
 ps:
-	docker compose ps
+	$(COMPOSE_DEV) ps
 
 pull:
-	docker compose pull
+	$(COMPOSE_DEV) pull
 
 demo-data:
 	node scripts/seed-demo-data.mjs
 
 clean:
 	$(MAKE) clean-db-containers
-	docker compose down --remove-orphans
+	$(COMPOSE_DEV) down --remove-orphans
 
 clean-volumes:
 	$(MAKE) clean-db-containers
-	docker compose down -v --remove-orphans
+	$(COMPOSE_DEV) down -v --remove-orphans
 
 clean-images:
 	$(MAKE) clean-db-containers
-	docker compose down --rmi local --remove-orphans
+	$(COMPOSE_DEV) down --rmi local --remove-orphans
 
 clean-db-containers:
 	@ids="$$(docker ps -aq --filter name=^dbm-)"; \
@@ -83,6 +84,6 @@ clean-prune:
 
 clean-all:
 	$(MAKE) clean-db-containers
-	docker compose down -v --rmi local --remove-orphans
+	$(COMPOSE_DEV) down -v --rmi local --remove-orphans
 	@docker network rm dbmanager-net >/dev/null 2>&1 || true
 	docker system prune -f

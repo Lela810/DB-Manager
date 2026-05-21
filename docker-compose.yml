@@ -1,8 +1,7 @@
 services:
   web:
-    build:
-      context: .
-      dockerfile: apps/web/Dockerfile
+    image: ghcr.io/lela810/db-manager-web:latest
+    pull_policy: always
     container_name: dbmanager-web
     depends_on:
       - api
@@ -13,9 +12,8 @@ services:
       - dbmanager-net
 
   api:
-    build:
-      context: .
-      dockerfile: apps/api/Dockerfile
+    image: ghcr.io/lela810/db-manager-api:latest
+    pull_policy: always
     container_name: dbmanager-api
     environment:
       PORT: 4000

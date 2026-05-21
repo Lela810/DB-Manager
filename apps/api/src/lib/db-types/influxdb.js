@@ -182,7 +182,9 @@ async function resolveOrg(
 	const bucketResponse = await fetch(bucketUrl, { headers });
 	if (bucketResponse.ok) {
 		const bucketPayload = await bucketResponse.json();
-		const bucketItem = (bucketPayload.buckets || []).find((item) => item?.orgID);
+		const bucketItem = (bucketPayload.buckets || []).find(
+			(item) => item?.orgID,
+		);
 		if (bucketItem?.orgID) {
 			return {
 				id: bucketItem.orgID,
@@ -235,77 +237,83 @@ async function listDatabases(instance) {
 }
 
 async function listEntities(instance, database) {
-	return withInstanceConnection(instance, async ({ baseUrl, headers, org, bucket }) => {
-		const resolvedOrg = await resolveOrg(
-			instance,
-			baseUrl,
-			headers,
-			org,
-			database || bucket,
-		);
-		const targetBucket = database || bucket;
-		if (!targetBucket) {
-			return [];
-		}
+	return withInstanceConnection(
+		instance,
+		async ({ baseUrl, headers, org, bucket }) => {
+			const resolvedOrg = await resolveOrg(
+				instance,
+				baseUrl,
+				headers,
+				org,
+				database || bucket,
+			);
+			const targetBucket = database || bucket;
+			if (!targetBucket) {
+				return [];
+			}
 
-		const flux = `import \"influxdata/influxdb/schema\"\nschema.measurements(bucket: \"${targetBucket}\")`;
-		const response = await fetch(
-			`${baseUrl}/api/v2/query?orgID=${encodeURIComponent(resolvedOrg.id)}`,
-			{
-				method: 'POST',
-				headers: {
-					...resolvedOrg.headers,
-					'Content-Type': 'application/json',
-					Accept: 'text/csv',
+			const flux = `import \"influxdata/influxdb/schema\"\nschema.measurements(bucket: \"${targetBucket}\")`;
+			const response = await fetch(
+				`${baseUrl}/api/v2/query?orgID=${encodeURIComponent(resolvedOrg.id)}`,
+				{
+					method: 'POST',
+					headers: {
+						...resolvedOrg.headers,
+						'Content-Type': 'application/json',
+						Accept: 'text/csv',
+					},
+					body: JSON.stringify({ query: flux }),
 				},
-				body: JSON.stringify({ query: flux }),
-			},
-		);
-		if (!response.ok) {
-			throw new Error('Failed to list InfluxDB measurements.');
-		}
-		const rows = toCsvRows(await response.text());
-		return rows
-			.map((row) => row._value)
-			.filter(Boolean)
-			.filter((value, index, arr) => arr.indexOf(value) === index)
-			.sort();
-	});
+			);
+			if (!response.ok) {
+				throw new Error('Failed to list InfluxDB measurements.');
+			}
+			const rows = toCsvRows(await response.text());
+			return rows
+				.map((row) => row._value)
+				.filter(Boolean)
+				.filter((value, index, arr) => arr.indexOf(value) === index)
+				.sort();
+		},
+	);
 }
 
 async function getData(instance, { entity, database, limit, offset }) {
-	return withInstanceConnection(instance, async ({ baseUrl, headers, org, bucket }) => {
-		const resolvedOrg = await resolveOrg(
-			instance,
-			baseUrl,
-			headers,
-			org,
-			database || bucket,
-		);
-		const targetBucket = database || bucket;
-		if (!targetBucket) {
-			throw new Error('Bucket is required.');
-		}
+	return withInstanceConnection(
+		instance,
+		async ({ baseUrl, headers, org, bucket }) => {
+			const resolvedOrg = await resolveOrg(
+				instance,
+				baseUrl,
+				headers,
+				org,
+				database || bucket,
+			);
+			const targetBucket = database || bucket;
+			if (!targetBucket) {
+				throw new Error('Bucket is required.');
+			}
 
-		const flux = `from(bucket: \"${targetBucket}\")\n  |> range(start: -30d)\n  |> filter(fn: (r) => r._measurement == \"${entity}\")\n  |> limit(n: ${Number(limit)}, offset: ${Number(offset)})`;
-		const response = await fetch(
-			`${baseUrl}/api/v2/query?orgID=${encodeURIComponent(resolvedOrg.id)}`,
-			{
-				method: 'POST',
-				headers: {
-					...resolvedOrg.headers,
-					'Content-Type': 'application/json',
-					Accept: 'text/csv',
+			const flux = `from(bucket: \"${targetBucket}\")\n  |> range(start: -30d)\n  |> filter(fn: (r) => r._measurement == \"${entity}\")\n  |> limit(n: ${Number(limit)}, offset: ${Number(offset)})`;
+			const response = await fetch(
+				`${baseUrl}/api/v2/query?orgID=${encodeURIComponent(resolvedOrg.id)}`,
+				{
+					method: 'POST',
+					headers: {
+						...resolvedOrg.headers,
+						'Content-Type': 'application/json',
+						Accept: 'text/csv',
+					},
+					body: JSON.stringify({ query: flux }),
 				},
-				body: JSON.stringify({ query: flux }),
-			},
-		);
-		if (!response.ok) {
-			throw new Error('Failed to load InfluxDB measurement data.');
-		}
-		const rows = toCsvRows(await response.text());
-		return { rows, count: rows.length };
-	});
+			);
+			if (!response.ok) {
+				throw new Error('Failed to load InfluxDB measurement data.');
+			}
+			const rows = toCsvRows(await response.text());
+			return { rows, count: rows.length };
+		},
+	);
 }
 
 async function runQuery(instance, query) {
@@ -395,10 +403,13 @@ async function dropDatabase(instance, name) {
 			return { ok: true, name };
 		}
 
-		const deleteResponse = await fetch(`${baseUrl}/api/v2/buckets/${bucketId}`, {
-			method: 'DELETE',
-			headers: resolvedOrg.headers,
-		});
+		const deleteResponse = await fetch(
+			`${baseUrl}/api/v2/buckets/${bucketId}`,
+			{
+				method: 'DELETE',
+				headers: resolvedOrg.headers,
+			},
+		);
 		if (!deleteResponse.ok) {
 			throw new Error('Failed to delete InfluxDB bucket.');
 		}
@@ -407,36 +418,42 @@ async function dropDatabase(instance, name) {
 }
 
 async function dropEntity(instance, { database, name }) {
-	return withInstanceConnection(instance, async ({ baseUrl, headers, org, bucket }) => {
-		const resolvedOrg = await resolveOrg(
-			instance,
-			baseUrl,
-			headers,
-			org,
-			database || bucket,
-		);
-		const targetBucket = database || bucket;
-		if (!targetBucket) {
-			throw new Error('Bucket is required.');
-		}
+	return withInstanceConnection(
+		instance,
+		async ({ baseUrl, headers, org, bucket }) => {
+			const resolvedOrg = await resolveOrg(
+				instance,
+				baseUrl,
+				headers,
+				org,
+				database || bucket,
+			);
+			const targetBucket = database || bucket;
+			if (!targetBucket) {
+				throw new Error('Bucket is required.');
+			}
 
-		const response = await fetch(`${baseUrl}/api/v2/delete?orgID=${encodeURIComponent(resolvedOrg.id)}&bucket=${encodeURIComponent(targetBucket)}`, {
-			method: 'POST',
-			headers: {
-				...resolvedOrg.headers,
-				'Content-Type': 'application/json',
-			},
-			body: JSON.stringify({
-				start: '1970-01-01T00:00:00Z',
-				stop: new Date().toISOString(),
-				predicate: `_measurement=\"${String(name)}\"`,
-			}),
-		});
-		if (!response.ok) {
-			throw new Error('Failed to delete InfluxDB measurement data.');
-		}
-		return { ok: true, name };
-	});
+			const response = await fetch(
+				`${baseUrl}/api/v2/delete?orgID=${encodeURIComponent(resolvedOrg.id)}&bucket=${encodeURIComponent(targetBucket)}`,
+				{
+					method: 'POST',
+					headers: {
+						...resolvedOrg.headers,
+						'Content-Type': 'application/json',
+					},
+					body: JSON.stringify({
+						start: '1970-01-01T00:00:00Z',
+						stop: new Date().toISOString(),
+						predicate: `_measurement=\"${String(name)}\"`,
+					}),
+				},
+			);
+			if (!response.ok) {
+				throw new Error('Failed to delete InfluxDB measurement data.');
+			}
+			return { ok: true, name };
+		},
+	);
 }
 
 async function listUsers(instance) {
@@ -455,11 +472,15 @@ async function listUsers(instance) {
 }
 
 async function createUser() {
-	throw new Error('InfluxDB user management is not supported by this API endpoint.');
+	throw new Error(
+		'InfluxDB user management is not supported by this API endpoint.',
+	);
 }
 
 async function updateUser() {
-	throw new Error('InfluxDB user updates are not supported by this API endpoint.');
+	throw new Error(
+		'InfluxDB user updates are not supported by this API endpoint.',
+	);
 }
 
 async function listPermissions() {
@@ -467,7 +488,9 @@ async function listPermissions() {
 }
 
 async function setPermission() {
-	throw new Error('InfluxDB permission changes are not supported by this API endpoint.');
+	throw new Error(
+		'InfluxDB permission changes are not supported by this API endpoint.',
+	);
 }
 
 export default {

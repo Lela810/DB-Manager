@@ -191,9 +191,7 @@ export async function withInstanceConnection(instance, handler) {
 	if (type === 'influxdb') {
 		const baseUrl = buildHttpBaseUrl(instance, 8086);
 		const token = String(instance.password || '').trim();
-		const headers = token
-			? { Authorization: `Token ${token}` }
-			: {};
+		const headers = token ? { Authorization: `Token ${token}` } : {};
 
 		const healthResponse = await fetch(`${baseUrl}/health`, {
 			headers,

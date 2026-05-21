@@ -415,7 +415,9 @@ function collectStreamText(stream, { tty = true } = {}) {
 		stream.on('error', reject);
 		const finish = () => {
 			const buffer = Buffer.concat(chunks);
-			resolve(tty ? buffer.toString('utf8') : parseDockerMultiplexedBuffer(buffer));
+			resolve(
+				tty ? buffer.toString('utf8') : parseDockerMultiplexedBuffer(buffer),
+			);
 		};
 		stream.on('end', finish);
 		stream.on('close', finish);
@@ -470,11 +472,11 @@ function buildDbCliCommand(instance) {
 	}
 
 	if (type === 'influxdb') {
-		return ['sh', '-lc', "exec sh -i"];
+		return ['sh', '-lc', 'exec sh -i'];
 	}
 
 	if (type === 'prometheus') {
-		return ['sh', '-lc', "exec sh -i"];
+		return ['sh', '-lc', 'exec sh -i'];
 	}
 
 	const database = instance.database || '';
@@ -916,7 +918,9 @@ function parsePostgresValueByKey(content, key) {
 }
 
 function parseYamlScalarByPath(content, path) {
-	const pathParts = String(path || '').split('.').filter(Boolean);
+	const pathParts = String(path || '')
+		.split('.')
+		.filter(Boolean);
 	if (!pathParts.length) {
 		return '';
 	}
@@ -1119,7 +1123,9 @@ async function resolveManagedDbConfigPath(dockerMeta, type) {
 		throw new Error('No supported config file was found in the container.');
 	}
 
-	const lines = String(out.output || '').trim().split('\n');
+	const lines = String(out.output || '')
+		.trim()
+		.split('\n');
 	const resolvedPath = lines.length ? lines[lines.length - 1].trim() : '';
 	if (!resolvedPath) {
 		throw new Error('Could not resolve a config file path in the container.');

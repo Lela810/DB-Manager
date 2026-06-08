@@ -79,12 +79,12 @@ router.post('/', async (req, res, next) => {
 
 		const type = String(payload.type).toLowerCase().trim();
 		const generatedSecret =
-			type === 'mariadb' || type === 'mysql' || type === 'influxdb'
-				? createRootPassword()
-				: '';
+			type === 'mariadb' || type === 'mysql' ? createRootPassword() : '';
+		const generatedInfluxPassword =
+			type === 'influxdb' ? createRootPassword() : '';
 		const effectivePassword =
 			type === 'influxdb'
-				? payload.password || generatedSecret
+				? payload.password || generatedInfluxPassword
 				: payload.password || '';
 
 		const instance = {
@@ -99,7 +99,7 @@ router.post('/', async (req, res, next) => {
 			mongoUri: payload.mongoUri || '',
 			dockerManaged: true,
 			hostPort: payload.hostPort || '',
-			rootPassword: generatedSecret,
+			rootPassword: type === 'influxdb' ? effectivePassword : generatedSecret,
 			docker: null,
 			createdAt: new Date().toISOString(),
 			updatedAt: new Date().toISOString(),
@@ -155,9 +155,12 @@ router.put('/:id', async (req, res, next) => {
 			updatedAt: new Date().toISOString(),
 		};
 
-		if (updated.type === 'influxdb' && !updated.password) {
-			updated.password = updated.rootPassword || createRootPassword();
-			updated.rootPassword = updated.rootPassword || updated.password;
+		if (updated.type === 'influxdb') {
+			if (!updated.password) {
+				updated.password = createRootPassword();
+			}
+			// Keep InfluxDB bootstrap password in sync with the managed instance password.
+			updated.rootPassword = updated.password;
 		}
 
 		const nextSettings = {

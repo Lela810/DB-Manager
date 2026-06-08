@@ -149,7 +149,7 @@ function envForContainer(instance) {
 
 	if (instance.type === 'influxdb') {
 		const adminPassword =
-			instance.rootPassword || instance.password || 'adminpass';
+			instance.password || instance.rootPassword || 'adminpass';
 		return [
 			'DOCKER_INFLUXDB_INIT_MODE=setup',
 			`DOCKER_INFLUXDB_INIT_USERNAME=admin`,

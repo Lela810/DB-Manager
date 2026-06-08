@@ -86,6 +86,7 @@ export default function InstanceForm({ selected, onSave, onCancel, busy = false 
   function submit(event) {
     event.preventDefault();
     if (busy) return;
+    if (hasInvalidInfluxPassword) return;
     const payload = {
       ...form,
       dockerManaged: true,
@@ -100,6 +101,12 @@ export default function InstanceForm({ selected, onSave, onCancel, busy = false 
   }
 
   const isMongo = form.type === "mongodb";
+  const isInflux = form.type === "influxdb";
+  const influxPasswordLength = String(form.password || "").length;
+  const hasInvalidInfluxPassword =
+    isInflux &&
+    influxPasswordLength > 0 &&
+    (influxPasswordLength < 8 || influxPasswordLength > 72);
 
   return (
     <form className="panel form" onSubmit={submit}>
@@ -125,20 +132,51 @@ export default function InstanceForm({ selected, onSave, onCancel, busy = false 
         <input value={form.hostPort} onChange={(e) => updateField("hostPort", e.target.value)} required disabled={busy} />
       </label>
 
-      <label>
-        User
-        <input value={form.user} onChange={(e) => updateField("user", e.target.value)} disabled={busy} />
-      </label>
+      {!isInflux && (
+        <label>
+          User
+          <input value={form.user} onChange={(e) => updateField("user", e.target.value)} disabled={busy} />
+        </label>
+      )}
+
+      {isInflux && (
+        <p className="field-hint">
+          Organization is set automatically from the instance name.
+        </p>
+      )}
 
       <label>
         Password
-        <input type="password" value={form.password} onChange={(e) => updateField("password", e.target.value)} disabled={busy} />
+        <input
+          type="password"
+          value={form.password}
+          onChange={(e) => updateField("password", e.target.value)}
+          disabled={busy}
+          minLength={isInflux ? 8 : undefined}
+          maxLength={isInflux ? 72 : undefined}
+          aria-invalid={hasInvalidInfluxPassword ? "true" : "false"}
+        />
+        {isInflux && (
+          <span className="field-hint">
+            InfluxDB password must be 8-72 characters when provided.
+          </span>
+        )}
+        {hasInvalidInfluxPassword && (
+          <span className="field-hint error">
+            Password length is {influxPasswordLength}. Use 8-72 characters.
+          </span>
+        )}
       </label>
 
       {isMongo ? (
         <label>
           Collection
           <input value={form.collection} onChange={(e) => updateField("collection", e.target.value)} required disabled={busy} />
+        </label>
+      ) : isInflux ? (
+        <label>
+          Bucket
+          <input value={form.database} onChange={(e) => updateField("database", e.target.value)} required disabled={busy} />
         </label>
       ) : (
         <label>
@@ -159,7 +197,7 @@ export default function InstanceForm({ selected, onSave, onCancel, busy = false 
       )}
 
       <div className="form-actions">
-        <button type="submit" className="btn btn-primary" disabled={busy}>
+        <button type="submit" className="btn btn-primary" disabled={busy || hasInvalidInfluxPassword}>
           {busy ? "Creating..." : "Save"}
         </button>
         <button type="button" className="btn" onClick={onCancel} disabled={busy}>

@@ -870,6 +870,12 @@ export default function InstanceSettingsPanel({
     } catch {}
   }
 
+  function handleOpenInfluxUi() {
+    const url = buildConnString(instance, runtimeHostIp);
+    if (!url) return;
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+
   useEffect(() => {
     let cancelled = false;
 
@@ -1154,6 +1160,15 @@ export default function InstanceSettingsPanel({
                 >
                   {copied ? "Copied!" : "Copy All Connection Details"}
                 </button>
+                {instance?.type === "influxdb" && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={handleOpenInfluxUi}
+                  >
+                    Open InfluxDB Web UI
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn danger"

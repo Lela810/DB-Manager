@@ -8,6 +8,8 @@
 		"start": "node src/server.js"
 	},
 	"dependencies": {
+		"@influxdata/influxdb-client": "^1.35.0",
+		"@influxdata/influxdb-client-apis": "^1.35.0",
 		"cors": "^2.8.5",
 		"dockerode": "^4.0.9",
 		"express": "^4.19.2",

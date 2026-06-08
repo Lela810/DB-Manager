@@ -1,3 +1,10 @@
+import { InfluxDB } from '@influxdata/influxdb-client';
+import {
+	BucketsAPI,
+	DeleteAPI,
+	OrgsAPI,
+	UsersAPI,
+} from '@influxdata/influxdb-client-apis';
 import { withInstanceConnection } from '../connectors.js';
 import {
 	execManagedDbContainerCommand,
@@ -5,57 +12,35 @@ import {
 } from '../dockerManager.js';
 import { getInstances, saveInstances } from '../store.js';
 
-function toCsvRows(csvText) {
-	const lines = String(csvText || '')
-		.split('\n')
-		.map((line) => line.trimEnd())
-		.filter((line) => line && !line.startsWith('#'));
-	if (!lines.length) {
-		return [];
+function tokenFromHeaders(headers) {
+	const authHeader = String(
+		headers?.Authorization || headers?.authorization || '',
+	);
+	if (!authHeader.toLowerCase().startsWith('token ')) {
+		return '';
 	}
-
-	const header = parseCsvLine(lines[0]);
-	return lines.slice(1).map((line) => {
-		const values = parseCsvLine(line);
-		const row = {};
-		for (let index = 0; index < header.length; index += 1) {
-			row[header[index]] = values[index] ?? '';
-		}
-		return row;
-	});
+	return authHeader.slice(6).trim();
 }
 
-function parseCsvLine(line) {
-	const out = [];
-	let current = '';
-	let inQuotes = false;
-
-	for (let i = 0; i < line.length; i += 1) {
-		const char = line[i];
-		const next = line[i + 1];
-		if (char === '"') {
-			if (inQuotes && next === '"') {
-				current += '"';
-				i += 1;
-				continue;
-			}
-			inQuotes = !inQuotes;
-			continue;
-		}
-		if (char === ',' && !inQuotes) {
-			out.push(current);
-			current = '';
-			continue;
-		}
-		current += char;
-	}
-	out.push(current);
-	return out;
-}
-
-function buildInfluxHeaders(token) {
+function createInfluxClient(baseUrl, token) {
 	const trimmedToken = String(token || '').trim();
-	return trimmedToken ? { Authorization: `Token ${trimmedToken}` } : {};
+	if (!trimmedToken) {
+		throw new Error('InfluxDB token is required.');
+	}
+	return new InfluxDB({ url: baseUrl, token: trimmedToken });
+}
+
+function escapeFluxString(value) {
+	return String(value || '')
+		.replace(/\\/g, '\\\\')
+		.replace(/"/g, '\\"');
+}
+
+async function collectFluxRows(client, orgName, fluxQuery) {
+	const queryApi = client.getQueryApi(orgName);
+	return queryApi.collectRows(String(fluxQuery), (values, tableMeta) =>
+		tableMeta.toObject(values),
+	);
 }
 
 function extractRecoveryToken(output) {
@@ -72,7 +57,8 @@ function extractRecoveryToken(output) {
 	return '';
 }
 
-async function waitForInfluxReady(baseUrl, headers) {
+async function waitForInfluxReady(baseUrl, token) {
+	const headers = token ? { Authorization: `Token ${token}` } : {};
 	for (let attempt = 0; attempt < 20; attempt += 1) {
 		try {
 			const response = await fetch(`${baseUrl}/health`, { headers });
@@ -131,66 +117,55 @@ async function recoverManagedInfluxAccess(instance, baseUrl, preferredOrg) {
 	}
 
 	const dockerMeta = await restartManagedDbContainer(instance.docker);
-	const headers = buildInfluxHeaders(token);
-	await waitForInfluxReady(baseUrl, headers);
+	await waitForInfluxReady(baseUrl, token);
 	await persistRecoveredToken(instance, token, dockerMeta);
 
-	return { headers, org };
+	return { token, org };
 }
 
 async function resolveOrg(
 	instance,
 	baseUrl,
-	headers,
+	token,
 	preferredOrg,
 	preferredBucket,
 	allowRecover = true,
 ) {
+	const client = createInfluxClient(baseUrl, token);
+	const orgsApi = new OrgsAPI(client);
+	const bucketsApi = new BucketsAPI(client);
 	const trimmedPreferredOrg = String(preferredOrg || '').trim();
 	const trimmedPreferredBucket = String(preferredBucket || '').trim();
 
 	if (trimmedPreferredOrg) {
-		const response = await fetch(
-			`${baseUrl}/api/v2/orgs?org=${encodeURIComponent(trimmedPreferredOrg)}`,
-			{ headers },
-		);
-		if (response.ok) {
-			const payload = await response.json();
-			const orgItem = (payload.orgs || []).find(
-				(item) => item.name === trimmedPreferredOrg,
-			);
-			if (orgItem?.id && orgItem?.name) {
-				return { id: orgItem.id, name: orgItem.name, headers };
-			}
-		}
-	}
-
-	const fallbackResponse = await fetch(`${baseUrl}/api/v2/orgs`, { headers });
-	if (fallbackResponse.ok) {
-		const fallbackPayload = await fallbackResponse.json();
-		const orgItem = (fallbackPayload.orgs || []).find(
-			(item) => item?.id && item?.name,
+		const orgPayload = await orgsApi.getOrgs({ org: trimmedPreferredOrg });
+		const orgItem = (orgPayload.orgs || []).find(
+			(item) => item?.id && item?.name === trimmedPreferredOrg,
 		);
 		if (orgItem?.id && orgItem?.name) {
-			return { id: orgItem.id, name: orgItem.name, headers };
+			return { id: orgItem.id, name: orgItem.name, token };
 		}
 	}
 
-	const bucketUrl = trimmedPreferredBucket
-		? `${baseUrl}/api/v2/buckets?name=${encodeURIComponent(trimmedPreferredBucket)}`
-		: `${baseUrl}/api/v2/buckets`;
-	const bucketResponse = await fetch(bucketUrl, { headers });
-	if (bucketResponse.ok) {
-		const bucketPayload = await bucketResponse.json();
-		const bucketItem = (bucketPayload.buckets || []).find(
-			(item) => item?.orgID,
+	const fallbackOrgs = await orgsApi.getOrgs();
+	const fallbackOrg = (fallbackOrgs.orgs || []).find(
+		(item) => item?.id && item?.name,
+	);
+	if (fallbackOrg?.id && fallbackOrg?.name) {
+		return { id: fallbackOrg.id, name: fallbackOrg.name, token };
+	}
+
+	const bucketPayload = await bucketsApi.getBuckets(
+		trimmedPreferredBucket ? { name: trimmedPreferredBucket } : {},
+	);
+	const bucketItem = (bucketPayload.buckets || []).find((item) => item?.orgID);
+	if (bucketItem?.orgID) {
+		const orgByIdPayload = await orgsApi.getOrgs({ orgID: bucketItem.orgID });
+		const orgById = (orgByIdPayload.orgs || []).find(
+			(item) => item?.id === bucketItem.orgID,
 		);
-		if (bucketItem?.orgID) {
-			return {
-				id: bucketItem.orgID,
-				name: trimmedPreferredOrg,
-				headers,
-			};
+		if (orgById?.id && orgById?.name) {
+			return { id: orgById.id, name: orgById.name, token };
 		}
 	}
 
@@ -200,11 +175,11 @@ async function resolveOrg(
 			baseUrl,
 			trimmedPreferredOrg,
 		);
-		if (recovered?.headers) {
+		if (recovered?.token) {
 			return resolveOrg(
 				instance,
 				baseUrl,
-				recovered.headers,
+				recovered.token,
 				trimmedPreferredOrg,
 				trimmedPreferredBucket,
 				false,
@@ -215,23 +190,34 @@ async function resolveOrg(
 	throw new Error('Failed to resolve InfluxDB org.');
 }
 
+async function findBucketByName(client, orgID, name) {
+	const bucketsApi = new BucketsAPI(client);
+	const payload = await bucketsApi.getBuckets({ orgID, name });
+	return (payload.buckets || []).find(
+		(bucket) => bucket?.id && bucket?.name === name,
+	);
+}
+
+async function findUserByName(client, username) {
+	const usersApi = new UsersAPI(client);
+	const payload = await usersApi.getUsers({ name: username });
+	return (payload.users || []).find((user) => user?.name === username);
+}
+
 async function listDatabases(instance) {
 	return withInstanceConnection(instance, async ({ baseUrl, headers, org }) => {
+		const token =
+			tokenFromHeaders(headers) || String(instance.password || '').trim();
 		const resolvedOrg = await resolveOrg(
 			instance,
 			baseUrl,
-			headers,
+			token,
 			org,
 			instance?.database,
 		);
-		const response = await fetch(
-			`${baseUrl}/api/v2/buckets?orgID=${encodeURIComponent(resolvedOrg.id)}`,
-			{ headers: resolvedOrg.headers },
-		);
-		if (!response.ok) {
-			throw new Error('Failed to list InfluxDB buckets.');
-		}
-		const payload = await response.json();
+		const client = createInfluxClient(baseUrl, resolvedOrg.token);
+		const bucketsApi = new BucketsAPI(client);
+		const payload = await bucketsApi.getBuckets({ orgID: resolvedOrg.id });
 		return (payload.buckets || []).map((bucket) => bucket.name).filter(Boolean);
 	});
 }
@@ -240,10 +226,12 @@ async function listEntities(instance, database) {
 	return withInstanceConnection(
 		instance,
 		async ({ baseUrl, headers, org, bucket }) => {
+			const token =
+				tokenFromHeaders(headers) || String(instance.password || '').trim();
 			const resolvedOrg = await resolveOrg(
 				instance,
 				baseUrl,
-				headers,
+				token,
 				org,
 				database || bucket,
 			);
@@ -252,25 +240,15 @@ async function listEntities(instance, database) {
 				return [];
 			}
 
-			const flux = `import \"influxdata/influxdb/schema\"\nschema.measurements(bucket: \"${targetBucket}\")`;
-			const response = await fetch(
-				`${baseUrl}/api/v2/query?orgID=${encodeURIComponent(resolvedOrg.id)}`,
-				{
-					method: 'POST',
-					headers: {
-						...resolvedOrg.headers,
-						'Content-Type': 'application/json',
-						Accept: 'text/csv',
-					},
-					body: JSON.stringify({ query: flux }),
-				},
+			const client = createInfluxClient(baseUrl, resolvedOrg.token);
+			const safeBucket = escapeFluxString(targetBucket);
+			const rows = await collectFluxRows(
+				client,
+				resolvedOrg.name,
+				`import "influxdata/influxdb/schema"\nschema.measurements(bucket: "${safeBucket}")`,
 			);
-			if (!response.ok) {
-				throw new Error('Failed to list InfluxDB measurements.');
-			}
-			const rows = toCsvRows(await response.text());
 			return rows
-				.map((row) => row._value)
+				.map((row) => row?._value)
 				.filter(Boolean)
 				.filter((value, index, arr) => arr.indexOf(value) === index)
 				.sort();
@@ -282,10 +260,12 @@ async function getData(instance, { entity, database, limit, offset }) {
 	return withInstanceConnection(
 		instance,
 		async ({ baseUrl, headers, org, bucket }) => {
+			const token =
+				tokenFromHeaders(headers) || String(instance.password || '').trim();
 			const resolvedOrg = await resolveOrg(
 				instance,
 				baseUrl,
-				headers,
+				token,
 				org,
 				database || bucket,
 			);
@@ -294,23 +274,13 @@ async function getData(instance, { entity, database, limit, offset }) {
 				throw new Error('Bucket is required.');
 			}
 
-			const flux = `from(bucket: \"${targetBucket}\")\n  |> range(start: -30d)\n  |> filter(fn: (r) => r._measurement == \"${entity}\")\n  |> limit(n: ${Number(limit)}, offset: ${Number(offset)})`;
-			const response = await fetch(
-				`${baseUrl}/api/v2/query?orgID=${encodeURIComponent(resolvedOrg.id)}`,
-				{
-					method: 'POST',
-					headers: {
-						...resolvedOrg.headers,
-						'Content-Type': 'application/json',
-						Accept: 'text/csv',
-					},
-					body: JSON.stringify({ query: flux }),
-				},
-			);
-			if (!response.ok) {
-				throw new Error('Failed to load InfluxDB measurement data.');
-			}
-			const rows = toCsvRows(await response.text());
+			const rowLimit = Math.max(Number(limit) || 100, 1);
+			const rowOffset = Math.max(Number(offset) || 0, 0);
+			const safeBucket = escapeFluxString(targetBucket);
+			const safeEntity = escapeFluxString(entity);
+			const flux = `from(bucket: "${safeBucket}")\n  |> range(start: -30d)\n  |> filter(fn: (r) => r._measurement == "${safeEntity}")\n  |> limit(n: ${rowLimit}, offset: ${rowOffset})`;
+			const client = createInfluxClient(baseUrl, resolvedOrg.token);
+			const rows = await collectFluxRows(client, resolvedOrg.name, flux);
 			return { rows, count: rows.length };
 		},
 	);
@@ -318,53 +288,35 @@ async function getData(instance, { entity, database, limit, offset }) {
 
 async function runQuery(instance, query) {
 	return withInstanceConnection(instance, async ({ baseUrl, headers, org }) => {
+		const token =
+			tokenFromHeaders(headers) || String(instance.password || '').trim();
 		const resolvedOrg = await resolveOrg(
 			instance,
 			baseUrl,
-			headers,
+			token,
 			org,
 			instance?.database,
 		);
-		const response = await fetch(
-			`${baseUrl}/api/v2/query?orgID=${encodeURIComponent(resolvedOrg.id)}`,
-			{
-				method: 'POST',
-				headers: {
-					...resolvedOrg.headers,
-					'Content-Type': 'application/json',
-					Accept: 'text/csv',
-				},
-				body: JSON.stringify({ query: String(query) }),
-			},
-		);
-		if (!response.ok) {
-			throw new Error('InfluxDB query failed.');
-		}
-		const rows = toCsvRows(await response.text());
+		const client = createInfluxClient(baseUrl, resolvedOrg.token);
+		const rows = await collectFluxRows(client, resolvedOrg.name, String(query));
 		return { rows, rowCount: rows.length };
 	});
 }
 
 async function createDatabase(instance, name) {
 	return withInstanceConnection(instance, async ({ baseUrl, headers, org }) => {
+		const token =
+			tokenFromHeaders(headers) || String(instance.password || '').trim();
 		const resolvedOrg = await resolveOrg(
 			instance,
 			baseUrl,
-			headers,
+			token,
 			org,
 			instance?.database,
 		);
-		const response = await fetch(`${baseUrl}/api/v2/buckets`, {
-			method: 'POST',
-			headers: {
-				...resolvedOrg.headers,
-				'Content-Type': 'application/json',
-			},
-			body: JSON.stringify({ name, orgID: resolvedOrg.id }),
-		});
-		if (!response.ok) {
-			throw new Error('Failed to create InfluxDB bucket.');
-		}
+		const client = createInfluxClient(baseUrl, resolvedOrg.token);
+		const bucketsApi = new BucketsAPI(client);
+		await bucketsApi.postBuckets({ body: { name, orgID: resolvedOrg.id } });
 		return { ok: true, name };
 	});
 }
@@ -375,44 +327,29 @@ async function createTable(instance, { database, name }) {
 		if (!targetBucket) {
 			throw new Error('Bucket is required.');
 		}
-		// Measurements are created when data points are written, so we keep this
-		// operation consistent across DB types with a successful no-op.
+		// Measurements are created when points are written.
 		return { ok: true, name, database: targetBucket, org };
 	});
 }
 
 async function dropDatabase(instance, name) {
 	return withInstanceConnection(instance, async ({ baseUrl, headers, org }) => {
+		const token =
+			tokenFromHeaders(headers) || String(instance.password || '').trim();
 		const resolvedOrg = await resolveOrg(
 			instance,
 			baseUrl,
-			headers,
+			token,
 			org,
 			name || instance?.database,
 		);
-		const findResponse = await fetch(
-			`${baseUrl}/api/v2/buckets?orgID=${encodeURIComponent(resolvedOrg.id)}&name=${encodeURIComponent(name)}`,
-			{ headers: resolvedOrg.headers },
-		);
-		if (!findResponse.ok) {
-			throw new Error('Failed to resolve InfluxDB bucket.');
-		}
-		const payload = await findResponse.json();
-		const bucketId = payload.buckets?.[0]?.id;
-		if (!bucketId) {
+		const client = createInfluxClient(baseUrl, resolvedOrg.token);
+		const bucket = await findBucketByName(client, resolvedOrg.id, name);
+		if (!bucket?.id) {
 			return { ok: true, name };
 		}
-
-		const deleteResponse = await fetch(
-			`${baseUrl}/api/v2/buckets/${bucketId}`,
-			{
-				method: 'DELETE',
-				headers: resolvedOrg.headers,
-			},
-		);
-		if (!deleteResponse.ok) {
-			throw new Error('Failed to delete InfluxDB bucket.');
-		}
+		const bucketsApi = new BucketsAPI(client);
+		await bucketsApi.deleteBucketsID({ bucketID: bucket.id });
 		return { ok: true, name };
 	});
 }
@@ -421,10 +358,12 @@ async function dropEntity(instance, { database, name }) {
 	return withInstanceConnection(
 		instance,
 		async ({ baseUrl, headers, org, bucket }) => {
+			const token =
+				tokenFromHeaders(headers) || String(instance.password || '').trim();
 			const resolvedOrg = await resolveOrg(
 				instance,
 				baseUrl,
-				headers,
+				token,
 				org,
 				database || bucket,
 			);
@@ -433,24 +372,18 @@ async function dropEntity(instance, { database, name }) {
 				throw new Error('Bucket is required.');
 			}
 
-			const response = await fetch(
-				`${baseUrl}/api/v2/delete?orgID=${encodeURIComponent(resolvedOrg.id)}&bucket=${encodeURIComponent(targetBucket)}`,
-				{
-					method: 'POST',
-					headers: {
-						...resolvedOrg.headers,
-						'Content-Type': 'application/json',
-					},
-					body: JSON.stringify({
-						start: '1970-01-01T00:00:00Z',
-						stop: new Date().toISOString(),
-						predicate: `_measurement=\"${String(name)}\"`,
-					}),
+			const client = createInfluxClient(baseUrl, resolvedOrg.token);
+			const deleteApi = new DeleteAPI(client);
+			const escapedName = String(name || '').replace(/"/g, '\\"');
+			await deleteApi.postDelete({
+				orgID: resolvedOrg.id,
+				bucket: targetBucket,
+				body: {
+					start: '1970-01-01T00:00:00Z',
+					stop: new Date().toISOString(),
+					predicate: `_measurement="${escapedName}"`,
 				},
-			);
-			if (!response.ok) {
-				throw new Error('Failed to delete InfluxDB measurement data.');
-			}
+			});
 			return { ok: true, name };
 		},
 	);
@@ -458,11 +391,11 @@ async function dropEntity(instance, { database, name }) {
 
 async function listUsers(instance) {
 	return withInstanceConnection(instance, async ({ baseUrl, headers }) => {
-		const response = await fetch(`${baseUrl}/api/v2/users`, { headers });
-		if (!response.ok) {
-			throw new Error('Failed to list InfluxDB users.');
-		}
-		const payload = await response.json();
+		const token =
+			tokenFromHeaders(headers) || String(instance.password || '').trim();
+		const client = createInfluxClient(baseUrl, token);
+		const usersApi = new UsersAPI(client);
+		const payload = await usersApi.getUsers();
 		return (payload.users || []).map((user) => ({
 			username: user.name,
 			host: null,
@@ -471,26 +404,136 @@ async function listUsers(instance) {
 	});
 }
 
-async function createUser() {
-	throw new Error(
-		'InfluxDB user management is not supported by this API endpoint.',
-	);
+async function createUser(instance, { username, password, host }) {
+	return withInstanceConnection(instance, async ({ baseUrl, headers }) => {
+		const token =
+			tokenFromHeaders(headers) || String(instance.password || '').trim();
+		const client = createInfluxClient(baseUrl, token);
+		const usersApi = new UsersAPI(client);
+		const user = await usersApi.postUsers({ body: { name: username } });
+		await usersApi.postUsersIDPassword({
+			userID: user.id,
+			body: { password },
+		});
+		return { ok: true, username, host, id: user.id };
+	});
 }
 
-async function updateUser() {
-	throw new Error(
-		'InfluxDB user updates are not supported by this API endpoint.',
-	);
+async function updateUser(instance, { username, password }) {
+	return withInstanceConnection(instance, async ({ baseUrl, headers }) => {
+		const token =
+			tokenFromHeaders(headers) || String(instance.password || '').trim();
+		const client = createInfluxClient(baseUrl, token);
+		const user = await findUserByName(client, username);
+		if (!user?.id) {
+			throw new Error('InfluxDB user not found.');
+		}
+
+		const usersApi = new UsersAPI(client);
+		await usersApi.postUsersIDPassword({
+			userID: user.id,
+			body: { password },
+		});
+		return { ok: true, username, id: user.id };
+	});
 }
 
-async function listPermissions() {
-	return [];
+async function listPermissions(instance, { database }) {
+	return withInstanceConnection(instance, async ({ baseUrl, headers, org }) => {
+		const token =
+			tokenFromHeaders(headers) || String(instance.password || '').trim();
+		const resolvedOrg = await resolveOrg(
+			instance,
+			baseUrl,
+			token,
+			org,
+			database || instance?.database,
+		);
+		const client = createInfluxClient(baseUrl, resolvedOrg.token);
+		const usersApi = new UsersAPI(client);
+		const bucketsApi = new BucketsAPI(client);
+		const usersPayload = await usersApi.getUsers();
+		const users = (usersPayload.users || []).filter(
+			(user) => user?.id && user?.name,
+		);
+		const bucket = await findBucketByName(client, resolvedOrg.id, database);
+		if (!bucket?.id) {
+			return users.map((user) => ({
+				username: user.name,
+				host: null,
+				database,
+				hasAccess: false,
+			}));
+		}
+
+		const [membersPayload, ownersPayload] = await Promise.all([
+			bucketsApi.getBucketsIDMembers({ bucketID: bucket.id }),
+			bucketsApi.getBucketsIDOwners({ bucketID: bucket.id }),
+		]);
+
+		const accessUserIds = new Set([
+			...(membersPayload.users || []).map((user) => user.id).filter(Boolean),
+			...(ownersPayload.users || []).map((user) => user.id).filter(Boolean),
+		]);
+
+		return users.map((user) => ({
+			username: user.name,
+			host: null,
+			database,
+			hasAccess: accessUserIds.has(user.id),
+		}));
+	});
 }
 
-async function setPermission() {
-	throw new Error(
-		'InfluxDB permission changes are not supported by this API endpoint.',
-	);
+async function setPermission(instance, { username, database, hasAccess }) {
+	return withInstanceConnection(instance, async ({ baseUrl, headers, org }) => {
+		const token =
+			tokenFromHeaders(headers) || String(instance.password || '').trim();
+		const resolvedOrg = await resolveOrg(
+			instance,
+			baseUrl,
+			token,
+			org,
+			database || instance?.database,
+		);
+		const client = createInfluxClient(baseUrl, resolvedOrg.token);
+		const bucket = await findBucketByName(client, resolvedOrg.id, database);
+		if (!bucket?.id) {
+			throw new Error('InfluxDB bucket not found.');
+		}
+
+		const user = await findUserByName(client, username);
+		if (!user?.id) {
+			throw new Error('InfluxDB user not found.');
+		}
+
+		const bucketsApi = new BucketsAPI(client);
+		if (hasAccess) {
+			await bucketsApi.postBucketsIDMembers({
+				bucketID: bucket.id,
+				body: { id: user.id, name: user.name },
+			});
+		} else {
+			try {
+				await bucketsApi.deleteBucketsIDMembersID({
+					bucketID: bucket.id,
+					userID: user.id,
+				});
+			} catch {
+				// ignore if user is not a bucket member
+			}
+			try {
+				await bucketsApi.deleteBucketsIDOwnersID({
+					bucketID: bucket.id,
+					userID: user.id,
+				});
+			} catch {
+				// ignore if user is not a bucket owner
+			}
+		}
+
+		return { ok: true, username, database, hasAccess };
+	});
 }
 
 export default {

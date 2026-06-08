@@ -108,6 +108,21 @@ async function findNextAvailablePort(startPort) {
 }
 
 function envForContainer(instance) {
+	function isValidInfluxInitPassword(value) {
+		const len = String(value || '').length;
+		return len >= 8 && len <= 72;
+	}
+
+	function ensureValidInfluxInitPassword(instancePassword, rootPassword) {
+		if (isValidInfluxInitPassword(instancePassword)) {
+			return String(instancePassword);
+		}
+		if (isValidInfluxInitPassword(rootPassword)) {
+			return String(rootPassword);
+		}
+		return randomUUID().replace(/-/g, '').slice(0, 24);
+	}
+
 	if (instance.type === 'mariadb') {
 		const rootPassword =
 			instance.rootPassword || instance.password || 'rootpass';
@@ -148,8 +163,10 @@ function envForContainer(instance) {
 	}
 
 	if (instance.type === 'influxdb') {
-		const adminPassword =
-			instance.password || instance.rootPassword || 'adminpass';
+		const adminPassword = ensureValidInfluxInitPassword(
+			instance.password,
+			instance.rootPassword,
+		);
 		return [
 			'DOCKER_INFLUXDB_INIT_MODE=setup',
 			`DOCKER_INFLUXDB_INIT_USERNAME=admin`,

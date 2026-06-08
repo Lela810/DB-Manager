@@ -24,6 +24,18 @@ export function validateInstancePayload(payload, partial = false) {
 	const dockerManaged =
 		payload.dockerManaged === undefined ? true : Boolean(payload.dockerManaged);
 
+	function hasInfluxPasswordLengthIssue(passwordValue) {
+		if (
+			passwordValue === undefined ||
+			passwordValue === null ||
+			passwordValue === ''
+		) {
+			return false;
+		}
+		const len = String(passwordValue).length;
+		return len < 8 || len > 72;
+	}
+
 	if (!partial || payload.name !== undefined) {
 		if (!payload.name || String(payload.name).trim().length < 2) {
 			errors.push('Name must be at least 2 characters.');
@@ -59,7 +71,7 @@ export function validateInstancePayload(payload, partial = false) {
 			required = dockerManaged ? ['hostPort'] : ['host', 'port'];
 		} else if (type === 'influxdb') {
 			required = dockerManaged
-				? ['hostPort', 'user', 'database']
+				? ['hostPort', 'database']
 				: ['host', 'port', 'user', 'database'];
 		} else {
 			required = dockerManaged
@@ -69,6 +81,16 @@ export function validateInstancePayload(payload, partial = false) {
 		for (const field of required) {
 			if ((!partial || payload[field] !== undefined) && !payload[field]) {
 				errors.push(`${field} is required.`);
+			}
+		}
+	}
+
+	if (type === 'influxdb' && dockerManaged) {
+		if (!partial || payload.password !== undefined) {
+			if (hasInfluxPasswordLengthIssue(payload.password)) {
+				errors.push(
+					'For managed InfluxDB, password must be between 8 and 72 characters.',
+				);
 			}
 		}
 	}

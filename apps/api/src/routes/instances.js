@@ -93,7 +93,10 @@ router.post('/', async (req, res, next) => {
 			type,
 			host: payload.host || '',
 			port: payload.port || '',
-			user: payload.user || '',
+			user:
+				type === 'influxdb'
+					? String(payload.name).trim()
+					: (payload.user || ''),
 			password: effectivePassword,
 			database: payload.database || '',
 			mongoUri: payload.mongoUri || '',
@@ -156,6 +159,7 @@ router.put('/:id', async (req, res, next) => {
 		};
 
 		if (updated.type === 'influxdb') {
+			updated.user = String(updated.name || '').trim();
 			if (!updated.password) {
 				updated.password = createRootPassword();
 			}

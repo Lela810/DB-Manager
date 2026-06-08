@@ -94,9 +94,7 @@ router.post('/', async (req, res, next) => {
 			host: payload.host || '',
 			port: payload.port || '',
 			user:
-				type === 'influxdb'
-					? String(payload.name).trim()
-					: (payload.user || ''),
+				type === 'influxdb' ? String(payload.name).trim() : payload.user || '',
 			password: effectivePassword,
 			database: payload.database || '',
 			mongoUri: payload.mongoUri || '',
